@@ -16,7 +16,7 @@ permissions:
 jobs:
   delivery-gate:
     if: github.event_name != 'issue_comment' || github.event.issue.pull_request
-    uses: timhoatson-ship-it/agentika-method/.github/workflows/gate.yml@PIN_ME
+    uses: timhoatson-ship-it/agentika-method/.github/workflows/gate.yml@b103f96092e4664e85f0b5e660f0abb3bd569c21
     with:
       lint_command: python -m ruff check .
       test_command: python -m pytest -q --junitxml=reports/junit.xml
