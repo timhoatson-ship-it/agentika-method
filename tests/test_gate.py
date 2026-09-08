@@ -1,6 +1,9 @@
 import copy
 import hashlib
 import json
+import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -198,12 +201,17 @@ def test_g11_repair_only_publishes_on_new_head(case, tmp_path):
 def test_g12_exception_excuses_only_named_id_and_is_visible(case):
     text = "Baseline exception: G4 — pre-existing environment failure"
     case[0]["comments"].append(comment(text))
+    assert results(case)["Checks"] == (True, "lint and tests passed (observed)")
     outcome(case, 3, "failed")
     case[1]["checks"]["exit_status"] = 1
     case[1]["verify"]["results"][3]["result"] = "FAIL"
     rules = results(case)
     assert all(ok for ok, _ in rules.values())
+    assert rules["Checks"] == (True, "checks satisfied with baseline exception for G4 (observed)")
     assert text in render_summary(HEAD, [(key, *value) for key, value in rules.items()])
+    case[0]["comments"].append(comment("Baseline exception: lint — pre-existing lint failure"))
+    case[1]["checks"]["lint_exit_status"] = 1
+    assert results(case)["Checks"] == (True, "checks satisfied with baseline exception for G4, LINT (observed)")
     outcome(case, 4, "failed")
     assert not results(case)["Checks"][0]
 
@@ -236,8 +244,10 @@ def test_contract_parser_and_digest():
     assert digest(body) == "7f874fab50198d2eff49931f8c5ba50219ea7c5ae23d270c9650996b46354fe5"
 
 
-def test_contract_header_mismatch(case):
-    case[0]["issue"]["body"] = case[0]["issue"]["body"].replace("Version: 1", "Version: 2")
+@pytest.mark.parametrize("old,new", [("Version: 1", "Version: 2"),
+                                   ("Contract ID: CHG-000", "Contract ID: CHG-001")])
+def test_contract_header_mismatch(case, old, new):
+    case[0]["issue"]["body"] = case[0]["issue"]["body"].replace(old, new)
     for receipt in case[1].values():
         receipt["contract"]["digest"] = digest(case[0]["issue"]["body"])
     assert results(case)["Contract"] == (False, "contract mismatch")
@@ -250,6 +260,13 @@ def test_owner_controlled_workflow_and_codeowners():
     assert "artifact_id: ${{ steps.upload.outputs.artifact-id }}" in workflow
     assert "artifact-ids: ${{ needs.checks.outputs.artifact_id }}" in workflow
     assert "if: needs.checks.outputs.artifact_id != ''" in workflow and "merge-multiple: true" in workflow
+    caller = (ROOT / ".github/workflows/delivery-gate.yml").read_text()
+    for event, required in (("pull_request", {"edited"}), ("issue_comment", {"edited", "deleted"}),
+                            ("pull_request_review", {"dismissed"})):
+        types = re.search(rf"(?m)^  {event}:\n    types: \[([^\]\n]+)\]$", caller)
+        assert types and required <= {t.strip() for t in types[1].split(",")}
+    assert re.search(r"(?m)^    concurrency:\n(?:      [^\n]+\n)*      cancel-in-progress: true$", caller)
+    assert re.search(rf"(?m)^    uses: {OWNER}/agentika-method/\.github/workflows/gate\.yml@[0-9a-f]{{40}}$", caller)
     owners = (ROOT / ".github/CODEOWNERS").read_text().splitlines()
     assert owners == [f"/{path} @{OWNER}" for path in (".github/", "gate/", "AGENTS.md", "CLAUDE.md",
                                                      "PROJECT.md", ".claude/agents/", ".github/CODEOWNERS")]
@@ -260,7 +277,7 @@ def test_baseline_exception_needs_owner_and_matching_id(case, author, key):
     case[0]["comments"].append(comment(f"Baseline exception: {key} – known baseline", author))
     outcome(case, 3, "failed")
     case[1]["checks"]["exit_status"] = 1
-    assert results(case)["Checks"] == ((True, "lint and tests passed (observed)")
+    assert results(case)["Checks"] == ((True, "checks satisfied with baseline exception for G4 (observed)")
         if author == OWNER and key == "G4" else (False, "tests failed: test_g4_skip"))
 
 
@@ -369,7 +386,6 @@ def test_bad_junit_never_passes(tmp_path, case, xml):
 
 
 def test_git_clean_tree_binding(tmp_path):
-    import subprocess
     def git(*args):
         subprocess.run(["git", "-C", str(tmp_path), *args], check=True, capture_output=True)
     git("init")
@@ -377,16 +393,19 @@ def test_git_clean_tree_binding(tmp_path):
         "commit", "--allow-empty", "-m", "isolated fixture")
     identity = git_identity(tmp_path)
     assert len(identity["commit"]) == 40 and len(identity["tree"]) == 40 and not identity["dirty"]
+    (tmp_path / "reports").mkdir()
+    assert git_identity(tmp_path) == identity
     (tmp_path / "uncommitted").write_text("change")
     assert git_identity(tmp_path) == {**identity, "dirty": True}
 
 
 def test_command_capture_continues_after_failures_without_host_token(tmp_path, monkeypatch):
-    calls, mounts = [], []
+    calls = []
     candidate, logs = tmp_path / "candidate", tmp_path / "logs"
     candidate.mkdir()
     def start(command, **kwargs):
-        mounts.extend(command)
+        assert (candidate / "reports").is_dir() and (logs / "reports").is_dir()
+        assert f"{candidate}:/work:ro" in command and f"{logs / 'reports'}:/work/reports" in command
         return "container-id\n"
     monkeypatch.setattr("subprocess.check_output", start)
     def run(command, **kwargs):
@@ -395,10 +414,17 @@ def test_command_capture_continues_after_failures_without_host_token(tmp_path, m
     monkeypatch.setattr("subprocess.run", run)
     assert run_commands(candidate, {"setup": "install", "lint": "lint", "tests": "pytest"},
                         logs) == {"setup": 0, "lint": 1, "tests": 0}
-    assert f"{candidate}:/work:ro" in mounts and f"{logs / 'reports'}:/work/reports" in mounts
-    assert (logs / "reports").is_dir() and not (candidate / "reports").exists()
     assert calls[2] == ["docker", "exec", "container-id", "sh", "-c", "pytest"]
     assert all("GITHUB_TOKEN" not in command for command in calls)
+
+
+@pytest.mark.skipif(not shutil.which("docker") or subprocess.run(
+    ["docker", "info"], capture_output=True, check=False).returncode != 0, reason="Docker engine unavailable")
+def test_real_docker_reports_mount(tmp_path):
+    candidate, logs = tmp_path / "candidate", tmp_path / "logs"
+    candidate.mkdir()
+    assert run_commands(candidate, {"tests": "echo ok > /work/reports/junit.xml"}, logs) == {"tests": 0}
+    assert (logs / "reports/junit.xml").read_text() == "ok\n"
 
 
 @pytest.mark.parametrize("field,value", [("dirty", True), ("tree", "c" * 40), ("session_id", "")])

@@ -60,6 +60,7 @@ def run_commands(candidate, commands, logs):
     if reports.is_relative_to(candidate.resolve()):
         raise ValueError("reports output must be outside candidate")
     reports.mkdir(parents=True)
+    (candidate / "reports").mkdir()
     container, exits = None, dict.fromkeys(commands, 125)
     try:
         container = subprocess.check_output([

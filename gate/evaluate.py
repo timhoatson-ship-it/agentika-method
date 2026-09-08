@@ -174,18 +174,24 @@ def names_id(name, acceptance_id):
 
 
 def checks_failures(receipt, ids, exceptions):
-    failures, tests = [], receipt["tests"]
+    failures, excused, tests = [], set(), receipt["tests"]
     if receipt["setup_exit_status"]:
         failures.append("setup failed")
-    if receipt["lint_exit_status"] and "LINT" not in exceptions:
-        failures.append("lint failed")
+    if receipt["lint_exit_status"]:
+        if "LINT" in exceptions:
+            excused.add("LINT")
+        else:
+            failures.append("lint failed")
     if tests["collected"] == 0:
         failures.append("no tests collected")
     if receipt.get("report_error"):
         failures.append("test report missing or malformed")
     def excepted(case):
-        return (any(names_id(case["name"], key) for key in exceptions if re.fullmatch(ID, key))
-                and not any(names_id(case["name"], key) for key in ids if key not in exceptions))
+        matched = {key for key in exceptions if re.fullmatch(ID, key) and names_id(case["name"], key)}
+        if not matched or any(names_id(case["name"], key) for key in ids if key not in exceptions):
+            return False
+        excused.update(matched)
+        return True
     unexcused = [c for c in tests["cases"] if c["outcome"] == "failed" and not excepted(c)]
     if unexcused:
         failures.append("tests failed: " + ", ".join(c["name"] for c in unexcused))
@@ -193,9 +199,12 @@ def checks_failures(receipt, ids, exceptions):
         failures.append("test job did not run to completion")
     for key in ids:
         cases = [case for case in tests["cases"] if names_id(case["name"], key)]
-        if key not in exceptions and (not cases or any(c["outcome"] == "skipped" for c in cases)):
-            failures.append(f"mandatory acceptance ID {key} skipped or absent")
-    return failures
+        if not cases or any(c["outcome"] == "skipped" for c in cases):
+            if key in exceptions:
+                excused.add(key)
+            else:
+                failures.append(f"mandatory acceptance ID {key} skipped or absent")
+    return failures, excused
 
 
 def protected_approval(pr, timeline, reviews, owners):
@@ -270,8 +279,12 @@ def evaluate(state, checks, config):
         missing.extend(errors["unknown"])
     record("Stages", missing, "all required stages recorded for head",
            errors.get("ignored", []) if all(receipts[s] for s in required) else ())
-    record("Checks", [f for r in receipts["checks"] for f in checks_failures(r, ids, exceptions)]
-           or ([] if receipts["checks"] else ["checks not recorded"]), "lint and tests passed (observed)")
+    checks = [checks_failures(r, ids, exceptions) for r in receipts["checks"]]
+    excused = sorted({key for _, keys in checks for key in keys})
+    record("Checks", [f for failures, _ in checks for f in failures]
+           or ([] if checks else ["checks not recorded"]),
+           f"checks satisfied with baseline exception for {', '.join(excused)} (observed)"
+           if excused else "lint and tests passed (observed)")
     findings = [f"{stage} finding {f['id']} is an unresolved Blocker"
                 for stage in ("review", "adversarial") for r in receipts[stage]
                 for f in r["findings"] if f["severity"] == "Blocker" and not f["resolved"]]
