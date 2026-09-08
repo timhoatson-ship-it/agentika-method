@@ -20,6 +20,7 @@ from gate.evaluate import (
     validate_receipt,
 )
 from gate.receipt_from_junit import build_receipt, git_identity, junit_tests, run_commands
+from gate.receipt_from_junit import main as receipt_main
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = json.loads((ROOT / "gate/gate-config.json").read_text())
@@ -62,7 +63,8 @@ def case():
 
 
 def comment(body, author=OWNER):
-    return {"user": {"login": author}, "body": body}
+    return {"user": {"login": author}, "body": body,
+            "created_at": "2026-09-08T12:00:00Z", "updated_at": "2026-09-08T12:00:00Z"}
 
 
 def populated(case):
@@ -104,13 +106,18 @@ def test_g3_no_tests_collected(case):
     assert not passed and reason.split("; ")[0] == "no tests collected"
 
 
-def test_g4_skipped_mandatory_id(case):
-    outcome(case, 3, "skipped")
+@pytest.mark.parametrize("absent", [False, True])
+def test_g4_skipped_mandatory_id(case, absent):
+    if absent:
+        case[1]["checks"]["tests"]["cases"][3]["name"] = "test_unrelated"
+    else:
+        outcome(case, 3, "skipped")
     assert results(case)["Checks"] == (False, "mandatory acceptance ID G4 skipped or absent")
 
 
 @pytest.mark.parametrize("field,value,reason", [("lint_exit_status", 1, "lint failed"),
                          ("exit_status", 2, "test job did not run to completion"),
+                         ("exit_status", 1, "test job did not run to completion"),
                          ("setup_exit_status", 1, "setup failed")])
 def test_g5_failed_or_incomplete_check(case, field, value, reason):
     case[1]["checks"][field] = value
@@ -139,7 +146,7 @@ def test_g8_unresolved_blocker(case, stage):
 
 
 @pytest.mark.parametrize("path", [".github/workflows/gate.yml", ".github/workflows/delivery-gate.yml",
-                         "gate/gate-config.json", "AGENTS.md", "CLAUDE.md", "PROJECT.md",
+                         "gate/gate-config.json", ".github/CODEOWNERS", "AGENTS.md", "CLAUDE.md", "PROJECT.md",
                          ".claude/agents/reviewer.md"])
 def test_g9_protected_paths_need_owner(case, path):
     state = case[0]
@@ -147,6 +154,7 @@ def test_g9_protected_paths_need_owner(case, path):
     assert results(case)["Protection"] == (
         False, f"protected path changed without owner approval: {path}")
     state["pr"]["labels"] = [{"name": "gate-change-approved"}]
+    assert not results(case)["Protection"][0]  # A label without a timeline event is insufficient.
     state["timeline"] = [{"event": "labeled", "label": {"name": "gate-change-approved"},
                           "actor": {"login": "stranger"}}]
     assert not results(case)["Protection"][0]
@@ -182,6 +190,9 @@ def test_g11_repair_only_publishes_on_new_head(case, tmp_path):
     assert client.published[HEAD] == old_check
     assert client.published[new_head]["conclusion"] == "success"
     assert client.published[new_head]["name"] == "delivery-gate"
+    summary = client.published[new_head]["output"]["summary"]
+    for i, c in enumerate(new_checks["tests"]["cases"], 1):
+        assert f"G{i} ← {c['name']}" in summary
 
 
 def test_g12_exception_excuses_only_named_id_and_is_visible(case):
@@ -198,9 +209,12 @@ def test_g12_exception_excuses_only_named_id_and_is_visible(case):
 
 
 @pytest.mark.parametrize("result,category", [("NOT_VERIFIED", "observed"), ("FAIL", "observed"),
-                                           ("PASS", "judged")])
+                                           ("PASS", "judged"), ("ABSENT", "observed")])
 def test_g13_required_example_not_verified(case, result, category):
-    case[1]["verify"]["results"][12].update(result=result, category=category)
+    if result == "ABSENT":
+        case[1]["verify"]["results"].pop()
+    else:
+        case[1]["verify"]["results"][12].update(result=result, category=category)
     assert results(case)["Verify"] == (False, "verification G13 is not PASS with category observed")
 
 
@@ -216,6 +230,38 @@ def test_contract_parser_and_digest():
     expected = hashlib.sha256(b"line 1\nline 2 ").hexdigest()
     assert digest("line 1\r\nline 2 \r\n\r\n") == expected
     assert digest("line 1\nline 2") != expected
+    body = (ROOT / "gate/CHG-000-completion-gate-v0.md").read_text().split("\n---\n", 1)[1].lstrip("\n")
+    assert contract_policy(body, CONFIG) == ([f"G{i}" for i in range(1, 14)],
+                                            ["checks", "review", "verify", "adversarial"])
+    assert digest(body) == "7f874fab50198d2eff49931f8c5ba50219ea7c5ae23d270c9650996b46354fe5"
+
+
+def test_contract_header_mismatch(case):
+    case[0]["issue"]["body"] = case[0]["issue"]["body"].replace("Version: 1", "Version: 2")
+    for receipt in case[1].values():
+        receipt["contract"]["digest"] = digest(case[0]["issue"]["body"])
+    assert results(case)["Contract"] == (False, "contract mismatch")
+
+
+def test_owner_controlled_workflow_and_codeowners():
+    workflow = (ROOT / ".github/workflows/gate.yml").read_text()
+    assert "      mode:" not in workflow and "inputs.mode" not in workflow
+    assert "GATE_MODE: ${{ vars.GATE_MODE || 'fail' }}" in workflow
+    assert "artifact_id: ${{ steps.upload.outputs.artifact-id }}" in workflow
+    assert "artifact-ids: ${{ needs.checks.outputs.artifact_id }}" in workflow
+    assert "if: needs.checks.outputs.artifact_id != ''" in workflow and "merge-multiple: true" in workflow
+    owners = (ROOT / ".github/CODEOWNERS").read_text().splitlines()
+    assert owners == [f"/{path} @{OWNER}" for path in (".github/", "gate/", "AGENTS.md", "CLAUDE.md",
+                                                     "PROJECT.md", ".claude/agents/", ".github/CODEOWNERS")]
+
+
+@pytest.mark.parametrize("author,key", [("stranger", "G4"), (OWNER, "G5"), (OWNER, "G4")])
+def test_baseline_exception_needs_owner_and_matching_id(case, author, key):
+    case[0]["comments"].append(comment(f"Baseline exception: {key} – known baseline", author))
+    outcome(case, 3, "failed")
+    case[1]["checks"]["exit_status"] = 1
+    assert results(case)["Checks"] == ((True, "lint and tests passed (observed)")
+        if author == OWNER and key == "G4" else (False, "tests failed: test_g4_skip"))
 
 
 def test_contract_edit_after_approval_and_unapproved(case):
@@ -336,14 +382,21 @@ def test_git_clean_tree_binding(tmp_path):
 
 
 def test_command_capture_continues_after_failures_without_host_token(tmp_path, monkeypatch):
-    calls = []
-    monkeypatch.setattr("subprocess.check_output", lambda *a, **k: "container-id\n")
+    calls, mounts = [], []
+    candidate, logs = tmp_path / "candidate", tmp_path / "logs"
+    candidate.mkdir()
+    def start(command, **kwargs):
+        mounts.extend(command)
+        return "container-id\n"
+    monkeypatch.setattr("subprocess.check_output", start)
     def run(command, **kwargs):
         calls.append(command)
         return type("Result", (), {"returncode": 1 if command[-1] == "lint" else 0})()
     monkeypatch.setattr("subprocess.run", run)
-    assert run_commands(tmp_path, {"setup": "install", "lint": "lint", "tests": "pytest"},
-                        tmp_path / "logs") == {"setup": 0, "lint": 1, "tests": 0}
+    assert run_commands(candidate, {"setup": "install", "lint": "lint", "tests": "pytest"},
+                        logs) == {"setup": 0, "lint": 1, "tests": 0}
+    assert f"{candidate}:/work:ro" in mounts and f"{logs / 'reports'}:/work/reports" in mounts
+    assert (logs / "reports").is_dir() and not (candidate / "reports").exists()
     assert calls[2] == ["docker", "exec", "container-id", "sh", "-c", "pytest"]
     assert all("GITHUB_TOKEN" not in command for command in calls)
 
@@ -361,23 +414,87 @@ def test_exception_does_not_excuse_other_id_in_same_test(case):
     case[1]["checks"]["tests"]["cases"][3]["name"] = "test_g4_g5_combined"
     outcome(case, 3, "failed")
     case[1]["checks"]["exit_status"] = 1
-    assert results(case)["Checks"] == (
-        False, "tests failed: test_g4_g5_combined; test job did not run to completion")
+    assert results(case)["Checks"] == (False, "tests failed: test_g4_g5_combined")
 
 
-def test_head_race_does_not_publish_new_result_on_old_head(case, tmp_path):
+@pytest.mark.parametrize("field", ["head", "body"])
+def test_pr_race_fails_on_current_head(case, tmp_path, field):
     client, checks = populated(case)
     request, calls = client.request, []
     def racing_request(path, data=None):
         if path == "pulls/2":
             calls.append(path)
             if len(calls) == 2:
-                client.state["pr"]["head"]["sha"] = "c" * 40
+                client.state["pr"][field] = {"sha": "c" * 40} if field == "head" else "edited body"
         return request(path, data)
     client.request = racing_request
     assert publish(client, 2, checks, CONFIG, "fail", tmp_path / "summary") == 1
-    assert HEAD not in client.published
-    assert client.published["c" * 40]["conclusion"] == "failure"
+    current = "c" * 40 if field == "head" else HEAD
+    assert list(client.published) == [current]
+    assert client.published[current]["conclusion"] == "failure"
+    assert "PR changed during evaluation; rerun" in (tmp_path / "summary").read_text()
+
+
+@pytest.mark.parametrize("kind", ["receipt", "approval", "baseline exception"])
+@pytest.mark.parametrize("field,value", [("updated_at", "2026-09-08T13:00:00Z"),
+                                       ("created_at", None), ("updated_at", None)])
+def test_edited_or_undated_comments_are_ignored(case, tmp_path, kind, field, value):
+    outcome(case, 3, "failed")
+    case[0]["comments"].append(comment("Baseline exception: G4 — known baseline"))
+    client, checks = populated(case)
+    target = (client.state["approval_comments"][0] if kind == "approval" else
+              client.state["comments"][1 if kind == "receipt" else 0])
+    target[field] = value
+    rule = {"receipt": "Stages", "approval": "Contract", "baseline exception": "Checks"}[kind]
+    rules = {r: (ok, reason) for r, ok, reason in evaluate(load_state(client, 2), checks, CONFIG)}
+    assert not rules[rule][0]
+    reason = "edited after posting" if value else "missing timestamps"
+    assert publish(client, 2, checks, CONFIG, "fail", tmp_path / "summary") == 1
+    assert f"{kind} comment {reason}; ignored" in (tmp_path / "summary").read_text()
+    if kind == "receipt":
+        assert rules[rule] == (False, (f"independent review not recorded for {HEAD}: "
+                                      f"receipt comment {reason}; ignored"))
+
+
+@pytest.mark.parametrize("push", ["committed", "head_ref_force_pushed"])
+@pytest.mark.parametrize("events,approved", [("LP", False), ("PL", True), ("LPUL", True)])
+def test_g9_label_must_follow_current_head(case, push, events, approved):
+    state = case[0]
+    state["files"] = [{"filename": "gate/evaluate.py"}]
+    state["pr"]["labels"] = [{"name": "gate-change-approved"}]
+    state["timeline"] = [{"event": {"L": "labeled", "U": "unlabeled", "P": push}[e],
+                          "label": {"name": "gate-change-approved"}, "actor": {"login": OWNER}}
+                         for e in events]
+    assert results(case)["Protection"] == (approved, "protected changes approved by owner" if approved
+        else "protected path changed without owner approval: gate/evaluate.py (label predates the current head)")
+
+
+@pytest.mark.parametrize("existing", ["directory", "file", ".", ".git", "missing"])
+def test_candidate_reports_path_rejected_without_execution(tmp_path, monkeypatch, case, existing):
+    candidate, output = tmp_path / "candidate", tmp_path / "checks.json"
+    candidate.mkdir()
+    path = candidate / "reports"
+    if existing == "directory":
+        path.mkdir()
+    elif existing == "file":
+        path.write_text("candidate output")
+    else:
+        path.symlink_to(existing)
+    monkeypatch.setattr("subprocess.run", lambda *a, **k: pytest.fail("candidate command ran"))
+    monkeypatch.setattr("subprocess.check_output", lambda *a, **k: pytest.fail("docker started"))
+    monkeypatch.setattr("gate.receipt_from_junit.git_identity", lambda _: {
+        key: case[1]["checks"][key] for key in ("commit", "tree", "dirty")})
+    contract = tmp_path / "contract.json"
+    contract.write_text(json.dumps(case[1]["checks"]["contract"]))
+    for key in ("SETUP_COMMAND", "LINT_COMMAND", "TESTS_COMMAND", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"):
+        monkeypatch.setenv(key, "stub")
+    monkeypatch.setattr("sys.argv", ["receipt_from_junit.py", "--candidate", str(candidate),
+        "--contract", str(contract), "--output", str(output), "--logs", str(tmp_path / "logs")])
+    receipt_main()
+    receipt = json.loads(output.read_text())
+    assert receipt["report_error"] == "reports path exists in candidate"
+    assert [receipt[k] for k in ("setup_exit_status", "lint_exit_status", "exit_status")] == [125] * 3
+    assert validate_receipt(receipt)["tests"]["collected"] == 0
 
 
 @pytest.mark.parametrize("event", [{"pull_request": {"number": 2, "head": {"sha": "old"}}},

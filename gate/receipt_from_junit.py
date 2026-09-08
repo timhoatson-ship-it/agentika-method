@@ -53,14 +53,19 @@ def build_receipt(junit, identity, contract, commands, exits, started, ended, se
 
 
 def run_commands(candidate, commands, logs):
-    """Only the candidate mount enters Docker; no token, host environment, or gate code."""
+    """Mount read-only candidate and host-owned reports; no token, environment, or gate code."""
+    if os.path.lexists(candidate / "reports"):
+        raise ValueError("reports path exists in candidate")
+    reports = logs.resolve() / "reports"
+    if reports.is_relative_to(candidate.resolve()):
+        raise ValueError("reports output must be outside candidate")
+    reports.mkdir(parents=True)
     container, exits = None, dict.fromkeys(commands, 125)
-    logs.mkdir(parents=True, exist_ok=True)
     try:
         container = subprocess.check_output([
             "docker", "run", "--detach", "--rm", "--cap-drop=ALL",
             "--security-opt=no-new-privileges", "--pids-limit=512",
-            "--volume", f"{candidate}:/work:ro", "--volume", f"{candidate / 'reports'}:/work/reports",
+            "--volume", f"{candidate}:/work:ro", "--volume", f"{reports}:/work/reports",
             "--env", "RUFF_CACHE_DIR=/tmp/ruff", "--env", "PYTEST_ADDOPTS=-p no:cacheprovider",
             "--workdir", "/work", "python:3.12", "sleep", "infinity"
         ], text=True).strip()
@@ -90,22 +95,23 @@ def main():
     contract = json.loads(args.contract.read_text())
     commands = {name: os.environ[f"{name.upper()}_COMMAND"] for name in ("setup", "lint", "tests")}
     started = datetime.now(UTC).isoformat()
-    junit = candidate / "reports/junit.xml"
-    if not junit.resolve().is_relative_to(candidate):
-        raise ValueError("JUnit path escapes candidate checkout")
-    junit.parent.mkdir(exist_ok=True)
-    junit.unlink(missing_ok=True)  # A committed or previous report is never evidence for this run.
-    exits = run_commands(candidate, commands, args.logs)
+    junit, report_error = args.logs.resolve() / "reports/junit.xml", None
+    try:
+        exits = run_commands(candidate, commands, args.logs)
+    except (ValueError, OSError) as exc:
+        report_error, exits = str(exc), dict.fromkeys(commands, 125)
     ended = datetime.now(UTC).isoformat()
     try:
         after = git_identity(candidate)
         identity["dirty"] |= after != identity
     except (OSError, subprocess.SubprocessError):
         identity["dirty"] = True
-    if not junit.resolve().is_relative_to(candidate):
+    if not junit.resolve().is_relative_to(args.logs.resolve() / "reports"):
         junit = args.logs / "invalid-report-path"  # Never follow a candidate symlink outside its mount.
     receipt = build_receipt(junit, identity, contract, commands, exits, started, ended,
                             f"github:{os.environ['GITHUB_RUN_ID']}:{os.environ['GITHUB_RUN_ATTEMPT']}:checks")
+    if report_error:
+        receipt["report_error"] = report_error
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(receipt, indent=2) + "\n")
 

@@ -9,7 +9,7 @@
   "tree": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
   "issue": {"body": "# Change contract\nContract ID: CHG-000 · Version: 1\n\n## 2. Acceptance\n| ID | Result |\n|---|---|\n| G1 | works |\n| G2 | missing review |\n| G3 | no tests |\n| G4 | skip |\n| G5 | failed check |\n| G6 | stale |\n| G7 | mismatch |\n| G8 | blocker |\n| G9 | protected |\n| G10 | unavailable |\n| G11 | repair |\n| G12 | exception |\n| G13 | not verified |\n\n## 7. Delivery profile\n- Risk: High\n- Stages: checks → review → verify → adversarial\n"},
   "approval_comments": [
-    {"user": {"login": "timhoatson-ship-it"}, "body": "Approved v1", "created_at": "2026-09-08T11:00:00Z"}
+    {"user": {"login": "timhoatson-ship-it"}, "body": "Approved v1", "created_at": "2026-09-08T11:00:00Z", "updated_at": "2026-09-08T11:00:00Z"}
   ],
   "body_edits": ["2026-09-08T10:00:00Z"],
   "files": [{"filename": "src/app.py"}],

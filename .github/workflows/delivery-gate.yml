@@ -1,11 +1,11 @@
 name: Delivery gate caller
 on:
   pull_request:
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    types: [opened, synchronize, reopened, labeled, unlabeled, edited]
   issue_comment:
-    types: [created]
+    types: [created, edited, deleted]
   pull_request_review:
-    types: [submitted]
+    types: [submitted, edited, dismissed]
 
 permissions:
   contents: read
@@ -15,6 +15,9 @@ permissions:
 
 jobs:
   delivery-gate:
+    concurrency:
+      group: delivery-gate-${{ github.event.pull_request.number || github.event.issue.number }}
+      cancel-in-progress: true
     if: github.event_name != 'issue_comment' || github.event.issue.pull_request
     uses: timhoatson-ship-it/agentika-method/.github/workflows/gate.yml@b103f96092e4664e85f0b5e660f0abb3bd569c21
     with:

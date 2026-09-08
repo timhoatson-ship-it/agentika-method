@@ -109,11 +109,23 @@ def validate_receipt(receipt):
     return receipt
 
 
+def unedited(comment, kind, ignored):
+    created, updated = comment.get("created_at"), comment.get("updated_at")
+    if created and updated and created == updated:
+        return True
+    reason = "edited after posting" if created and updated else "missing timestamps"
+    ignored.append(f"{kind} comment {reason}; ignored")
+    return False
+
+
 def parse_receipts(comments, checks, submitters, head, tree):
     candidates = [("checks", checks)] if checks is not None else []
     errors, current = {}, {stage: [] for stage in STAGES}
     for comment in comments:
         if comment["user"]["login"].lower() not in {s.lower() for s in submitters}:
+            continue
+        if "```receipt" in comment["body"] and not unedited(
+                comment, "receipt", errors.setdefault("ignored", [])):
             continue
         blocks = re.findall(r"(?ms)^```receipt\s*\n(.*?)^```\s*$", comment["body"])
         for block in blocks:
@@ -146,13 +158,13 @@ def parse_receipts(comments, checks, submitters, head, tree):
     return current, errors
 
 
-def baseline_exceptions(comments, owners):
+def baseline_exceptions(comments, owners, ignored):
     exceptions = {}
     for comment in comments:
         if comment["user"]["login"].lower() in {o.lower() for o in owners}:
-            match = re.fullmatch(r"Baseline exception: (\S+)\s+[-—]\s+(.+)",
+            match = re.fullmatch(r"Baseline exception: (\S+)\s+[-—–]\s+(.+)",
                                  comment["body"].strip())
-            if match:
+            if match and unedited(comment, "baseline exception", ignored):
                 exceptions[match[1].upper()] = comment["body"].strip()
     return exceptions
 
@@ -177,8 +189,7 @@ def checks_failures(receipt, ids, exceptions):
     unexcused = [c for c in tests["cases"] if c["outcome"] == "failed" and not excepted(c)]
     if unexcused:
         failures.append("tests failed: " + ", ".join(c["name"] for c in unexcused))
-    if receipt["exit_status"] and not (receipt["exit_status"] == 1 and tests["failed"]
-                                       and not unexcused):
+    if receipt["exit_status"] not in (0, 1) or (receipt["exit_status"] == 1 and not tests["failed"]):
         failures.append("test job did not run to completion")
     for key in ids:
         cases = [case for case in tests["cases"] if names_id(case["name"], key)]
@@ -189,18 +200,22 @@ def checks_failures(receipt, ids, exceptions):
 
 def protected_approval(pr, timeline, reviews, owners):
     owners = {o.lower() for o in owners}
-    label_events = [e for e in timeline if e.get("event") in ("labeled", "unlabeled")
+    label_events = [(i, e) for i, e in enumerate(timeline)
+                    if e.get("event") in ("labeled", "unlabeled")
                     and e.get("label", {}).get("name") == "gate-change-approved"]
+    last_push = max((i for i, e in enumerate(timeline)
+                    if e.get("event") in ("committed", "head_ref_force_pushed")), default=-1)
     label_ok = (any(x["name"] == "gate-change-approved" for x in pr["labels"])
-                and label_events and label_events[-1]["event"] == "labeled"
-                and label_events[-1]["actor"]["login"].lower() in owners)
+                and label_events and label_events[-1][1]["event"] == "labeled"
+                and label_events[-1][1]["actor"]["login"].lower() in owners)
+    predates = bool(label_ok and label_events[-1][0] < last_push)
     latest = {}
     for review in reviews:
         if review["state"] != "COMMENTED":
             latest[review["user"]["login"].lower()] = review
-    return bool(label_ok or any(user in owners and r["state"] == "APPROVED"
+    return bool((label_ok and not predates) or any(user in owners and r["state"] == "APPROVED"
                                and r["commit_id"] == pr["head"]["sha"]
-                               for user, r in latest.items()))
+                               for user, r in latest.items())), predates
 
 
 def evaluate(state, checks, config):
@@ -209,11 +224,13 @@ def evaluate(state, checks, config):
     head = pr["head"]["sha"]
     receipts, errors = parse_receipts(state["comments"], checks, config["receipt_submitters"],
                                       head, state["tree"])
-    exceptions = baseline_exceptions(state["comments"], config["owners"])
+    ignored_exceptions, ignored_approvals = [], []
+    exceptions = baseline_exceptions(state["comments"], config["owners"], ignored_exceptions)
     rules, ids, required = [], [], list(STAGES)
 
-    def record(rule, failures, success):
-        rules.append((rule, not failures, "; ".join(dict.fromkeys(failures)) if failures else success))
+    def record(rule, failures, success, ignored=()):
+        reason = "; ".join(dict.fromkeys(failures)) if failures else success
+        rules.append((rule, not failures, "; ".join([reason, *dict.fromkeys(ignored)])))
 
     failures = []
     try:
@@ -223,10 +240,11 @@ def evaluate(state, checks, config):
         if (re.findall(r"\bVersion:\s*(\d+)\b", header) != [version]
                 or re.findall(r"\bContract ID:\s*(CHG-\d+)\b", header) != [contract_id]):
             failures.append("contract mismatch")
-        approvals = [timestamp(c.get("updated_at", c["created_at"]))
+        approvals = [timestamp(c["created_at"])
                      for c in state["approval_comments"]
                      if c["user"]["login"].lower() in {o.lower() for o in config["owners"]}
-                     and c["body"].strip() == f"Approved v{version}"]
+                     and c["body"].strip() == f"Approved v{version}"
+                     and unedited(c, "approval", ignored_approvals)]
         if not approvals:
             failures.append("contract not approved by owner")
         elif any(timestamp(t) > max(approvals) for t in state["body_edits"]):
@@ -239,18 +257,19 @@ def evaluate(state, checks, config):
                     failures.append("contract mismatch")
     except (ValueError, KeyError, TypeError) as exc:
         failures.append(str(exc))
-    record("Contract", failures, "approved contract and receipt digests match")
+    record("Contract", failures, "approved contract and receipt digests match", ignored_approvals)
     missing = []
     for stage in required:
         if not receipts[stage]:
             reason = ("independent review" if stage == "review" else stage) + f" not recorded for {head}"
-            details = errors.get(stage, []) + errors.get("unknown", [])
+            details = errors.get(stage, []) + errors.get("unknown", []) + errors.get("ignored", [])
             missing.append(reason + (": " + "; ".join(details) if details else ""))
         elif stage in errors.get("invalid_current", []):
             missing.append(f"{stage}: " + "; ".join(errors[stage]))
     if errors.get("unknown") and not any(not receipts[s] for s in required):
         missing.extend(errors["unknown"])
-    record("Stages", missing, "all required stages recorded for head")
+    record("Stages", missing, "all required stages recorded for head",
+           errors.get("ignored", []) if all(receipts[s] for s in required) else ())
     record("Checks", [f for r in receipts["checks"] for f in checks_failures(r, ids, exceptions)]
            or ([] if receipts["checks"] else ["checks not recorded"]), "lint and tests passed (observed)")
     findings = [f"{stage} finding {f['id']} is an unresolved Blocker"
@@ -273,23 +292,30 @@ def evaluate(state, checks, config):
            "all mandatory IDs observed PASS (agent-reported in v0)")
     paths = sorted({f[key] for f in state["files"] for key in ("filename", "previous_filename")
                     if key in f and any(fnmatchcase(f[key], p) for p in config["protected_paths"])})
-    record("Protection", ["protected path changed without owner approval: " + ", ".join(paths)]
-           if paths and not protected_approval(pr, state["timeline"], state["reviews"], config["owners"])
+    approved, predates = protected_approval(pr, state["timeline"], state["reviews"], config["owners"])
+    record("Protection", ["protected path changed without owner approval: " + ", ".join(paths)
+                          + (" (label predates the current head)" if predates else "")]
+           if paths and not approved
            else [], "protected changes approved by owner" if paths else "no protected paths changed")
     record("Fallbacks", [f"{stage} provider unavailable; absence is not a pass"
                          for stage, group in receipts.items() for r in group
                          if r.get("status") == "unavailable"], "no provider unavailable receipts")
-    record("Baseline exceptions", [], "; ".join(exceptions.values()) or "none")
+    record("Baseline exceptions", [], "; ".join([*exceptions.values(), *dict.fromkeys(ignored_exceptions)])
+           or "none")
     return rules
 
 
-def render_summary(head, rules, receipts=()):
+def render_summary(head, rules, receipts=(), ids=()):
     def cell(text):
         return html.escape(str(text)).replace("|", "&#124;").replace("\n", "<br>")
 
     lines = [f"Candidate: `{head}`", "", "| Rule | Result | Reason |", "|---|---|---|"]
     lines += [f"| {cell(rule)} | {'satisfied' if ok else 'failed'} | {cell(reason)} |"
               for rule, ok, reason in rules]
+    receipts = list(receipts)
+    cases = [c for r in receipts if r["stage"] == "checks" for c in r["tests"]["cases"]]
+    lines += [""] + [f"{cell(key)} ← " + (", ".join(cell(c["name"]) for c in cases
+                     if names_id(c["name"], key)) or "none") + "  " for key in ids]
     lines += ["", ("Checks: observed execution. Review / verify / adversarial: agent-reported; "
                    "model authorship is not attested in v0.")]
     lines += [f"{cell(r['stage'])}: model_id={cell(r['model_id'])}; "
@@ -370,23 +396,27 @@ def publish(client, number, checks, config, mode, summary_path, expected_session
     if mode not in ("fail", "warn"):
         raise ValueError("mode must be fail or warn")
     pr = client.request(f"pulls/{number}")
-    head, identities = pr["head"]["sha"], []
+    head, body, identities, ids = pr["head"]["sha"], pr["body"], [], []
     try:
         if (isinstance(checks, dict) and checks and expected_session
                 and checks.get("session_id") != expected_session):
             raise ValueError("evidence stale: checks receipt is not from this workflow attempt")
         state = load_state(client, number, pr)
         rules = evaluate(state, checks, config)
+        try:
+            ids, _ = contract_policy(state["issue"]["body"], config)
+        except (ValueError, KeyError):
+            pass  # Keep the contract rule's failure when mandatory IDs cannot be displayed.
         groups, _ = parse_receipts(state["comments"], checks, config["receipt_submitters"],
                                     head, state["tree"])
         identities = [r for group in groups.values() for r in group]
-        current_head = client.request(f"pulls/{number}")["head"]["sha"]
-        if current_head != head:
-            head, identities = current_head, []
-            raise ValueError("PR head changed during evaluation; rerun for current head")
+        current = client.request(f"pulls/{number}")
+        if current["head"]["sha"] != head or current["body"] != body:
+            head, identities, ids = current["head"]["sha"], [], []
+            raise ValueError("PR changed during evaluation; rerun")
     except (ValueError, KeyError, TypeError, OSError) as exc:
         rules = [("Evidence", False, f"evidence unavailable: {exc}")]
-    summary = render_summary(head, rules, identities)
+    summary = render_summary(head, rules, identities, ids)
     Path(summary_path).write_text(summary)
     passed = all(ok for _, ok, _ in rules)
     client.request("check-runs", {"name": config["check_name"], "head_sha": head,

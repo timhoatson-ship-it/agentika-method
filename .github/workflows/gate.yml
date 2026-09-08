@@ -11,9 +11,6 @@ on:
       test_command:
         type: string
         required: true
-      mode:
-        type: string
-        default: fail
 
 jobs:
   checks:
@@ -25,8 +22,9 @@ jobs:
       issues: read # Bind the receipt to the authoritative issue body before execution.
     outputs:
       head: ${{ steps.prepare.outputs.head }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
     steps:
-      - name: Require trusted workflow identity
+      - name: Require a 40-hex workflow SHA (trust comes from the caller's pin, see GATE_DESIGN A4)
         env:
           GATE_SHA: ${{ job.workflow_sha }}
         run: '[[ "$GATE_SHA" =~ ^[0-9a-f]{40}$ ]]'
@@ -59,6 +57,7 @@ jobs:
             --contract "$RUNNER_TEMP/contract.json" --output "$RUNNER_TEMP/evidence/checks.json" \
             --logs "$RUNNER_TEMP/evidence/logs"
       - uses: actions/upload-artifact@v4
+        id: upload
         if: always()
         with:
           name: receipt-checks-${{ steps.prepare.outputs.head }}
@@ -76,7 +75,7 @@ jobs:
       issues: read
       checks: write
     steps:
-      - name: Require trusted workflow identity
+      - name: Require a 40-hex workflow SHA (trust comes from the caller's pin, see GATE_DESIGN A4)
         env:
           GATE_SHA: ${{ job.workflow_sha }}
         run: '[[ "$GATE_SHA" =~ ^[0-9a-f]{40}$ ]]'
@@ -89,12 +88,14 @@ jobs:
         with:
           python-version: '3.12'
       - uses: actions/download-artifact@v4
+        if: needs.checks.outputs.artifact_id != ''
         continue-on-error: true # Missing artifact is evaluated as missing evidence.
         with:
-          name: receipt-checks-${{ needs.checks.outputs.head }}
+          artifact-ids: ${{ needs.checks.outputs.artifact_id }}
+          merge-multiple: true # Extract the selected ID directly into receipts/.
           path: receipts
       - name: Evaluate and publish delivery-gate
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          GATE_MODE: ${{ inputs.mode }}
+          GATE_MODE: ${{ vars.GATE_MODE || 'fail' }}
         run: python -I gate/evaluate.py --mode "$GATE_MODE"
