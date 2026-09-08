@@ -1,0 +1,8 @@
+{
+  "name": "agentika-method",
+  "description": "Thin, evidence-led agentic delivery: working agreement, fresh-context reviewer and verifier subagents, install and check commands. Enforcement lives in the Method gate (reusable GitHub workflow), not in this plugin.",
+  "version": "0.1.0",
+  "author": {
+    "name": "Tim Hoatson"
+  }
+}

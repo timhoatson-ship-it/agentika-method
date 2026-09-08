@@ -1,0 +1,67 @@
+# Gate design — where the boundary lives and what a receipt is
+
+Companion to `RUNNER_SPEC.md` (what the gate must do) and `CHG-000-completion-gate-v0.md` (the contract for building it). This note fixes the three decisions that make the gate small.
+
+## Decision 1 — the boundary is remote, not local
+
+The gate is a reusable GitHub Actions workflow in the `agentika-method` repository, called from each product repository as `uses: <owner>/agentika-method/.github/workflows/gate.yml@v1` and pinned by tag or commit. It publishes a check named `delivery-gate`. Each product repository's branch protection requires that check, from that source, on `main`.
+
+Consequences:
+
+- The candidate branch cannot change the gate's logic, because the logic is not in the candidate's repository. This satisfies `RUNNER_SPEC.md`'s "protected workflow definitions must not be silently replaced by versions from the candidate branch" without any file-level protection in the product repo.
+- Nothing on a developer's machine is trusted or defended. Local pre-commit hooks may exist for speed; they are never the boundary. The entire filesystem-hardening problem APH Lite worked on does not arise, because the gate never reads the developer's filesystem.
+- The gate's own tests (G1–G13) run in the Method repository. Product repositories inherit a tested gate by version bump.
+- Rollback is a version pin change or the mode variable (`warn` / `fail`), logged as such.
+
+## Decision 2 — approval is an owner action on GitHub
+
+An approved contract is: a contract file (or issue) at a specific version, referenced by the PR, with an approval recorded as an action by the owner's authenticated GitHub account — a PR review approval on the contract commit, or an issue comment containing the contract digest, from an account listed as owner in the gate configuration.
+
+Consequences:
+
+- "An agent-authored approval file is not owner identity" (Lite's recurring caveat) is resolved by not using files as approval.
+- The gate checks: contract reference present; approval by an owner account; approval digest equals the contract content digest at the head commit; contract not edited after approval (else `stale`).
+- The APH Lite state model survives unchanged: unapproved / approved / stale / invalid.
+
+## Decision 3 — a receipt is ten fields, produced by the stage runner, not the agent
+
+Each required stage (checks, review, verification, and adversarial review when the profile requires it) writes one receipt as a CI artefact:
+
+```
+stage:            checks | review | verify | adversarial
+commit:           <sha the stage ran against>
+contract:         <id>@<version>, <digest>
+model_id:         <as reported by the invocation boundary, not by the model>
+session_id:       <as reported by the host>
+command:          <exact command line>
+exit_status:      <integer>
+tests:            collected / passed / failed / skipped   (checks and verify)
+findings:         [{severity, id, resolved: true|false}]  (review and adversarial)
+results:          [{acceptance_id, result: PASS|FAIL|NOT_VERIFIED, category: observed|judged}]  (verify)
+started / ended:  <timestamps>
+```
+
+Receipts are written by the workflow step that ran the stage, from the tool's own output. The agent's narrative is not an input. Receipts are uploaded as artefacts named by commit, so an old receipt cannot be presented for a new head.
+
+## What the gate evaluates (from `RUNNER_SPEC.md`, in gate terms)
+
+1. Contract: referenced, approved by an owner account, digest matches, not stale.
+2. Stages: every stage the contract's profile requires has a receipt for the head commit.
+3. Checks: build, lint and tests ran; tests collected > 0; no mandatory acceptance ID skipped.
+4. Review: no finding with severity Blocker and `resolved: false`.
+5. Verify: every required acceptance ID has result PASS with category observed; any NOT_VERIFIED on a required ID blocks.
+6. Protection: no change to the gate call, its inputs, or branch-protection-relevant files in the PR without a separate owner approval (label or review).
+7. Fallbacks: a stage receipt reporting provider unavailable is a failure, never a pass.
+8. Baseline exceptions: a pre-existing failure passes only if an owner-approved exception naming it exists, and the exception is printed in the check summary.
+
+The check summary lists each rule as satisfied or failed with a plain-English reason. A green job conclusion is never read as a pass; the gate reads its own rule results. This is the v0.5 lesson, kept.
+
+## What the gate does not do
+
+- It does not decide architecture, run the agents, or choose providers. The orchestrator does that; the gate only confirms it happened.
+- It does not prove the specification was complete, or that a reviewer's judgement was correct.
+- It does not defend against the repository administrator. Repository permissions and GitHub's identity are the trust root.
+
+## Size
+
+G1–G13 as tests, one workflow file, one small script to evaluate rules against receipts and the GitHub API. Under about 1,500 lines including tests is the target; if it grows past that, something is being defended that should be delegated to GitHub.
