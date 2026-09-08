@@ -1,0 +1,72 @@
+{
+  "pr": {
+    "number": 2,
+    "body": "Implements the completion gate.\nContract: CHG-000 v1 (#1)",
+    "head": {"sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+    "changed_files": 1,
+    "labels": []
+  },
+  "tree": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "issue": {"body": "# Change contract\nContract ID: CHG-000 · Version: 1\n\n## 2. Acceptance\n| ID | Result |\n|---|---|\n| G1 | works |\n| G2 | missing review |\n| G3 | no tests |\n| G4 | skip |\n| G5 | failed check |\n| G6 | stale |\n| G7 | mismatch |\n| G8 | blocker |\n| G9 | protected |\n| G10 | unavailable |\n| G11 | repair |\n| G12 | exception |\n| G13 | not verified |\n\n## 7. Delivery profile\n- Risk: High\n- Stages: checks → review → verify → adversarial\n"},
+  "approval_comments": [
+    {"user": {"login": "timhoatson-ship-it"}, "body": "Approved v1", "created_at": "2026-09-08T11:00:00Z"}
+  ],
+  "body_edits": ["2026-09-08T10:00:00Z"],
+  "files": [{"filename": "src/app.py"}],
+  "reviews": [],
+  "timeline": [],
+  "comments": [],
+  "receipt": {
+    "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "tree": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "dirty": false,
+    "contract": {"id": "CHG-000", "version": "1", "digest": "DIGEST"},
+    "model_id": "unreported",
+    "session_id": "fixture-session",
+    "command": "fixture invocation",
+    "exit_status": 0,
+    "started": "2026-09-08T12:00:00Z",
+    "ended": "2026-09-08T12:01:00Z"
+  },
+  "stages": {
+    "checks": {
+      "setup_exit_status": 0,
+      "lint_exit_status": 0,
+      "tests": {
+        "collected": 13, "passed": 13, "failed": 0, "skipped": 0,
+        "cases": [
+          {"name": "test_g1_pass", "outcome": "passed"},
+          {"name": "test_g2_missing", "outcome": "passed"},
+          {"name": "test_g3_zero", "outcome": "passed"},
+          {"name": "test_g4_skip", "outcome": "passed"},
+          {"name": "test_g5_lint", "outcome": "passed"},
+          {"name": "test_g6_stale", "outcome": "passed"},
+          {"name": "test_g7_contract", "outcome": "passed"},
+          {"name": "test_g8_blocker", "outcome": "passed"},
+          {"name": "test_g9_protection", "outcome": "passed"},
+          {"name": "test_g10_unavailable", "outcome": "passed"},
+          {"name": "test_g11_repair", "outcome": "passed"},
+          {"name": "test_g12_exception", "outcome": "passed"},
+          {"name": "test_g13_not_verified", "outcome": "passed"}
+        ]
+      }
+    },
+    "review": {"findings": []},
+    "adversarial": {"findings": []},
+    "verify": {"results": [
+      {"acceptance_id": "G1", "result": "PASS", "category": "observed"},
+      {"acceptance_id": "G2", "result": "PASS", "category": "observed"},
+      {"acceptance_id": "G3", "result": "PASS", "category": "observed"},
+      {"acceptance_id": "G4", "result": "PASS", "category": "observed"},
+      {"acceptance_id": "G5", "result": "PASS", "category": "observed"},
+      {"acceptance_id": "G6", "result": "PASS", "category": "observed"},
+      {"acceptance_id": "G7", "result": "PASS", "category": "observed"},
+      {"acceptance_id": "G8", "result": "PASS", "category": "observed"},
+      {"acceptance_id": "G9", "result": "PASS", "category": "observed"},
+      {"acceptance_id": "G10", "result": "PASS", "category": "observed"},
+      {"acceptance_id": "G11", "result": "PASS", "category": "observed"},
+      {"acceptance_id": "G12", "result": "PASS", "category": "observed"},
+      {"acceptance_id": "G13", "result": "PASS", "category": "observed"}
+    ]}
+  }
+}

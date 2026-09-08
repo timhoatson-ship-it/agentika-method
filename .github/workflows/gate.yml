@@ -1,0 +1,100 @@
+name: Completion gate v0
+on:
+  workflow_call:
+    inputs:
+      setup_command:
+        type: string
+        default: pip install -r requirements-dev.txt
+      lint_command:
+        type: string
+        required: true
+      test_command:
+        type: string
+        required: true
+      mode:
+        type: string
+        default: fail
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      pull-requests: read # Resolve current head before running candidate code.
+      issues: read # Bind the receipt to the authoritative issue body before execution.
+    outputs:
+      head: ${{ steps.prepare.outputs.head }}
+    steps:
+      - name: Require trusted workflow identity
+        env:
+          GATE_SHA: ${{ job.workflow_sha }}
+        run: '[[ "$GATE_SHA" =~ ^[0-9a-f]{40}$ ]]'
+      - uses: actions/checkout@v4
+        with:
+          repository: timhoatson-ship-it/agentika-method
+          ref: ${{ job.workflow_sha }}
+          path: _gate
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - id: prepare
+        name: Resolve head and contract before candidate execution
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python -I _gate/gate/evaluate.py --prepare "$RUNNER_TEMP/contract.json"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.prepare.outputs.head }}
+          path: candidate
+          persist-credentials: false
+      - name: Run isolated checks and capture receipt
+        env:
+          SETUP_COMMAND: ${{ inputs.setup_command }}
+          LINT_COMMAND: ${{ inputs.lint_command }}
+          TESTS_COMMAND: ${{ inputs.test_command }}
+        run: |
+          python -I _gate/gate/receipt_from_junit.py --candidate candidate \
+            --contract "$RUNNER_TEMP/contract.json" --output "$RUNNER_TEMP/evidence/checks.json" \
+            --logs "$RUNNER_TEMP/evidence/logs"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: receipt-checks-${{ steps.prepare.outputs.head }}
+          path: ${{ runner.temp }}/evidence
+          if-no-files-found: error
+          overwrite: true
+
+  evaluate:
+    needs: checks
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+      checks: write
+    steps:
+      - name: Require trusted workflow identity
+        env:
+          GATE_SHA: ${{ job.workflow_sha }}
+        run: '[[ "$GATE_SHA" =~ ^[0-9a-f]{40}$ ]]'
+      - uses: actions/checkout@v4
+        with:
+          repository: timhoatson-ship-it/agentika-method
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        continue-on-error: true # Missing artifact is evaluated as missing evidence.
+        with:
+          name: receipt-checks-${{ needs.checks.outputs.head }}
+          path: receipts
+      - name: Evaluate and publish delivery-gate
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GATE_MODE: ${{ inputs.mode }}
+        run: python -I gate/evaluate.py --mode "$GATE_MODE"

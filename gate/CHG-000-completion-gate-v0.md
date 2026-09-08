@@ -2,7 +2,7 @@
 
 > Mirror of the authoritative contract: issue #1 of timhoatson-ship-it/agentika-method.
 > Approved v1 by @timhoatson-ship-it (comment 2026-09-08T10:54:04Z). Body last edited 2026-09-08T10:50:21Z.
-> SHA-256 of the issue body (CRLF normalised to LF): 787574b2d3682d8f15f2a88f99f4934e43ca435977f5672538ac1848eef84586
+> SHA-256 of the issue body as the gate computes it (CRLF→LF, trailing newlines stripped): 7f874fab50198d2eff49931f8c5ba50219ea7c5ae23d270c9650996b46354fe5
 > If this file and the issue differ, the issue wins. Do not edit the issue body: that makes the contract stale.
 
 ---

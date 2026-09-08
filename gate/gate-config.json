@@ -1,0 +1,11 @@
+{
+  "owners": ["timhoatson-ship-it"],
+  "receipt_submitters": ["timhoatson-ship-it"],
+  "protected_paths": [".github/workflows/**", "gate/**", "AGENTS.md", "CLAUDE.md", "PROJECT.md", ".claude/agents/**"],
+  "required_stages": {
+    "Low": ["checks", "review", "verify"],
+    "Medium": ["checks", "review", "verify"],
+    "High": ["checks", "review", "verify", "adversarial"]
+  },
+  "check_name": "delivery-gate"
+}

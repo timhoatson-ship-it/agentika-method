@@ -65,3 +65,28 @@ The check summary lists each rule as satisfied or failed with a plain-English re
 ## Size
 
 G1–G13 as tests, one workflow file, one small script to evaluate rules against receipts and the GitHub API. Under about 1,500 lines including tests is the target; if it grows past that, something is being defended that should be delegated to GitHub.
+
+## Calling the gate
+
+```yaml
+jobs:
+  gate:
+    permissions: {contents: read, pull-requests: read, issues: read, checks: write}
+    uses: timhoatson-ship-it/agentika-method/.github/workflows/gate.yml@PIN_ME
+    with:
+      lint_command: python -m ruff check .
+      test_command: python -m pytest -q --junitxml=reports/junit.xml
+```
+Replace `PIN_ME` with the frozen workflow SHA. Inputs: the two commands above, `setup_command` (default `pip install -r requirements-dev.txt`), and `mode` (`fail` default; `warn` publishes neutral).
+Trusted checkouts use `job.workflow_sha`, GitHub's workflow-context equivalent of the OIDC `job_workflow_sha` claim; `github.job_workflow_sha` is not a documented context property.
+Checks needs PR/issue read permissions to capture the current head and issue digest before execution. Candidate commands run in Python 3.12 Docker, with read-only source and writable `/tmp` and `reports/` (ignore `reports/` in Git); no host token or trusted checkout enters the container.
+The PR must have one `Contract: CHG-000 v1 (#1)` line. The issue's header declares its ID/version, §2 lists mandatory IDs, and §7 declares Low/Medium/High risk. Owner comment `Approved v1` approves that issue body; edits after approval fail. SHA-256 normalises CRLF to LF and removes trailing newlines.
+Submit review/verify/adversarial receipts as owner PR comments (replace placeholder SHAs/digest/session with actual invocation evidence):
+````text
+```receipt
+{"stage":"review","commit":"<40-hex head>","tree":"<40-hex tree>","dirty":false,"contract":{"id":"CHG-000","version":"1","digest":"<64-hex digest>"},"model_id":"unreported","session_id":"<boundary session>","command":"<actual invocation>","exit_status":0,"started":"2026-09-08T12:00:00Z","ended":"2026-09-08T12:01:00Z","findings":[]}
+```
+````
+Verify replaces `findings` with `results: [{"acceptance_id":"G1","result":"PASS","category":"observed"}]` for every mandatory ID; adversarial uses findings. An unavailable provider adds `status: unavailable`; absence never passes. These stages remain agent-reported in v0.
+Checks receipts include `setup_exit_status`, `lint_exit_status`, and `tests` counts plus `cases: [{"name":"test_g1_example","outcome":"passed"}]`; `exit_status` is the test exit code. Owner `Baseline exception: G4 — reason` excuses only G4 in checks/verify; `lint` excuses lint. Test exit 1 is excused only with reported failures all covered by exceptions; other nonzero exits still block. Conflicting current receipts block; old-head receipts cannot replace current evidence.
+Branch protection must require `delivery-gate` from the expected source. GitHub accepts neutral/skipped required checks, so `warn` is diagnostic only: enforcement requires `fail` mode plus owner protection of the caller. Close caller substitution with an owner-configured required-workflow ruleset, or required owner review plus CODEOWNERS for `.github/workflows/`; a named check alone does not close that path. No repository protection is changed by this implementation.

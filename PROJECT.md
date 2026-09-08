@@ -1,6 +1,6 @@
 # Project facts
 
-<!-- Stub. Filled after the CHG-000 language decision in stage 1. Keep under 75 lines. -->
+<!-- Keep under 75 lines. -->
 
 ## What this is
 The Agentika Method repository: the working agreement (`install/`), the `reviewer` and
@@ -10,13 +10,17 @@ gated by `delivery-gate` once CHG-000 lands. "Working" means the gate blocks eve
 G2–G10 and G13 situation and passes G1, G11 and G12, on real pull requests.
 
 ## Setup
-- [pending stage 1 language decision]
+- Python 3.12+; gate runtime uses only the standard library.
+- `python3 -m venv .venv`
+- `.venv/bin/python -m pip install -r requirements-dev.txt` (pytest and ruff only).
+- CI executes candidate commands in a Python 3.12 Docker container on an Ubuntu runner.
 
 ## Checks (must pass before a candidate is frozen)
-- Build: [pending]
-- Lint / format: [pending]
-- Type-check: [pending]
-- Tests: [pending] — G1–G13 are the acceptance examples; see `gate/CHG-000-completion-gate-v0.md`
+- Build: n/a (Python scripts).
+- Lint: `.venv/bin/ruff check .`
+- Type-check: n/a (no separate type checker).
+- Tests: `.venv/bin/python -m pytest -q --junitxml=reports/junit.xml`.
+  G1–G13 are the acceptance examples; see `gate/CHG-000-completion-gate-v0.md`.
 
 ## Architectural map
 - The gate is a reusable GitHub workflow plus one small evaluator script. It reads CI

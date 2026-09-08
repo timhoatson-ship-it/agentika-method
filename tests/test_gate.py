@@ -1,0 +1,436 @@
+import copy
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+
+from gate.evaluate import (
+    GitHub,
+    contract_policy,
+    digest,
+    evaluate,
+    load_state,
+    main,
+    names_id,
+    parse_contract_line,
+    parse_receipts,
+    publish,
+    render_summary,
+    validate_receipt,
+)
+from gate.receipt_from_junit import build_receipt, git_identity, junit_tests, run_commands
+
+ROOT = Path(__file__).resolve().parents[1]
+CONFIG = json.loads((ROOT / "gate/gate-config.json").read_text())
+OWNER = "timhoatson-ship-it"
+HEAD = "a" * 40
+
+
+class StubGitHub:
+    """The REST/GraphQL boundary uses only fixture data; publications are retained by head."""
+    def __init__(self, state):
+        self.state, self.published = state, {}
+
+    def request(self, path, data=None):
+        if path == "check-runs":
+            self.published[data["head_sha"]] = copy.deepcopy(data)
+            return data
+        return {"pulls/2": self.state["pr"], "issues/1": self.state["issue"],
+                f"git/commits/{self.state['pr']['head']['sha']}": {
+                    "tree": {"sha": self.state["tree"]}}}[path]
+
+    def list(self, path):
+        key = {"issues/1/comments": "approval_comments", "issues/2/comments": "comments",
+               "pulls/2/files": "files", "pulls/2/reviews": "reviews", "issues/2/timeline": "timeline"}[path]
+        return self.state[key]
+
+    def body_edits(self, number):
+        assert number == 1
+        return self.state["body_edits"]
+
+
+@pytest.fixture
+def case():
+    state = json.loads((ROOT / "tests/fixtures/happy.json").read_text())
+    template = state.pop("receipt")
+    # Fixture construction is independent of the gate's normalisation function.
+    template["contract"]["digest"] = hashlib.sha256(state["issue"]["body"].rstrip("\n").encode()).hexdigest()
+    receipts = {stage: {**copy.deepcopy(template), "stage": stage, **fields}
+                for stage, fields in state.pop("stages").items()}
+    return state, receipts
+
+
+def comment(body, author=OWNER):
+    return {"user": {"login": author}, "body": body}
+
+
+def populated(case):
+    state, receipts = copy.deepcopy(case)
+    state["comments"] += [comment("```receipt\n" + json.dumps(r) + "\n```")
+                          for stage, r in receipts.items() if stage != "checks"]
+    return StubGitHub(state), receipts.get("checks")
+
+
+def results(case):
+    client, checks = populated(case)
+    return {rule: (ok, reason) for rule, ok, reason in evaluate(load_state(client, 2), checks, CONFIG)}
+
+
+def outcome(case, index, value):
+    tests = case[1]["checks"]["tests"]
+    tests["cases"][index]["outcome"] = value
+    for key in ("passed", "failed", "skipped"):
+        tests[key] = sum(c["outcome"] == key for c in tests["cases"])
+
+
+def test_g1_all_required_evidence_passes(case):
+    rules = results(case)
+    assert len(rules) == 8
+    assert all(ok for ok, _ in rules.values())
+    summary = render_summary(HEAD, [(key, *value) for key, value in rules.items()], case[1].values())
+    assert summary.count("| satisfied |") == 8
+    assert "agent-reported" in summary and "model_id=unreported" in summary
+
+
+def test_g2_independent_review_missing(case):
+    del case[1]["review"]
+    assert results(case)["Stages"] == (False, f"independent review not recorded for {HEAD}")
+
+
+def test_g3_no_tests_collected(case):
+    case[1]["checks"]["tests"] = {"collected": 0, "passed": 0, "failed": 0, "skipped": 0, "cases": []}
+    passed, reason = results(case)["Checks"]
+    assert not passed and reason.split("; ")[0] == "no tests collected"
+
+
+def test_g4_skipped_mandatory_id(case):
+    outcome(case, 3, "skipped")
+    assert results(case)["Checks"] == (False, "mandatory acceptance ID G4 skipped or absent")
+
+
+@pytest.mark.parametrize("field,value,reason", [("lint_exit_status", 1, "lint failed"),
+                         ("exit_status", 2, "test job did not run to completion"),
+                         ("setup_exit_status", 1, "setup failed")])
+def test_g5_failed_or_incomplete_check(case, field, value, reason):
+    case[1]["checks"][field] = value
+    assert results(case)["Checks"] == (False, reason)
+
+
+@pytest.mark.parametrize("field,value", [("commit", "c" * 40), ("tree", "c" * 40), ("dirty", True)])
+def test_g6_stale_receipts(case, field, value):
+    case[1]["review"][field] = value
+    assert results(case)["Stages"] == (
+        False, f"independent review not recorded for {HEAD}: evidence stale")
+
+
+@pytest.mark.parametrize("field,value", [("version", "2"), ("digest", "0" * 64), ("id", "CHG-123")])
+def test_g7_contract_mismatch(case, field, value):
+    case[1]["review"]["contract"][field] = value
+    assert results(case)["Contract"] == (False, "contract mismatch")
+
+
+@pytest.mark.parametrize("stage", ["review", "adversarial"])
+def test_g8_unresolved_blocker(case, stage):
+    case[1][stage]["findings"] = [{"id": "F1", "severity": "Blocker", "resolved": False}]
+    assert results(case)["Review"] == (False, f"{stage} finding F1 is an unresolved Blocker")
+    case[1][stage]["findings"][0]["resolved"] = True
+    assert results(case)["Review"][0]
+
+
+@pytest.mark.parametrize("path", [".github/workflows/gate.yml", ".github/workflows/delivery-gate.yml",
+                         "gate/gate-config.json", "AGENTS.md", "CLAUDE.md", "PROJECT.md",
+                         ".claude/agents/reviewer.md"])
+def test_g9_protected_paths_need_owner(case, path):
+    state = case[0]
+    state["files"] = [{"filename": path}]
+    assert results(case)["Protection"] == (
+        False, f"protected path changed without owner approval: {path}")
+    state["pr"]["labels"] = [{"name": "gate-change-approved"}]
+    state["timeline"] = [{"event": "labeled", "label": {"name": "gate-change-approved"},
+                          "actor": {"login": "stranger"}}]
+    assert not results(case)["Protection"][0]
+    state["timeline"][0]["actor"]["login"] = OWNER
+    assert results(case)["Protection"][0]
+    state["pr"]["labels"] = []
+    state["reviews"] = [{"user": {"login": OWNER}, "state": "APPROVED", "commit_id": HEAD}]
+    assert results(case)["Protection"][0]
+    state["reviews"][0]["commit_id"] = "c" * 40
+    assert not results(case)["Protection"][0]
+
+
+@pytest.mark.parametrize("stage", ["checks", "review", "verify", "adversarial"])
+def test_g10_provider_unavailable(case, stage):
+    case[1][stage]["status"] = "unavailable"
+    assert results(case)["Fallbacks"] == (
+        False, f"{stage} provider unavailable; absence is not a pass")
+
+
+def test_g11_repair_only_publishes_on_new_head(case, tmp_path):
+    old = copy.deepcopy(case)
+    del old[1]["review"]
+    client, checks = populated(old)
+    assert publish(client, 2, checks, CONFIG, "fail", tmp_path / "old.md") == 1
+    old_check = copy.deepcopy(client.published[HEAD])
+    new_head = "c" * 40
+    case[0]["pr"]["head"]["sha"] = new_head
+    for receipt in case[1].values():
+        receipt["commit"] = new_head
+    new_client, new_checks = populated(case)
+    client.state = new_client.state
+    assert publish(client, 2, new_checks, CONFIG, "fail", tmp_path / "new.md") == 0
+    assert client.published[HEAD] == old_check
+    assert client.published[new_head]["conclusion"] == "success"
+    assert client.published[new_head]["name"] == "delivery-gate"
+
+
+def test_g12_exception_excuses_only_named_id_and_is_visible(case):
+    text = "Baseline exception: G4 — pre-existing environment failure"
+    case[0]["comments"].append(comment(text))
+    outcome(case, 3, "failed")
+    case[1]["checks"]["exit_status"] = 1
+    case[1]["verify"]["results"][3]["result"] = "FAIL"
+    rules = results(case)
+    assert all(ok for ok, _ in rules.values())
+    assert text in render_summary(HEAD, [(key, *value) for key, value in rules.items()])
+    outcome(case, 4, "failed")
+    assert not results(case)["Checks"][0]
+
+
+@pytest.mark.parametrize("result,category", [("NOT_VERIFIED", "observed"), ("FAIL", "observed"),
+                                           ("PASS", "judged")])
+def test_g13_required_example_not_verified(case, result, category):
+    case[1]["verify"]["results"][12].update(result=result, category=category)
+    assert results(case)["Verify"] == (False, "verification G13 is not PASS with category observed")
+
+
+@pytest.mark.parametrize("body", ["", "Contract: CHG-000 v1 (#1) extra", "Contract: CHG-000 v1 #1",
+                                 "Contract: CHG-000 v1 (#1)\nContract: CHG-000 v1 (#1)"])
+def test_contract_line_rejects_ambiguous_references(body):
+    with pytest.raises(ValueError, match="contract reference missing or malformed"):
+        parse_contract_line(body)
+
+
+def test_contract_parser_and_digest():
+    assert parse_contract_line("Description\nContract: CHG-123 v2 (#456)") == ("CHG-123", "2", 456)
+    expected = hashlib.sha256(b"line 1\nline 2 ").hexdigest()
+    assert digest("line 1\r\nline 2 \r\n\r\n") == expected
+    assert digest("line 1\nline 2") != expected
+
+
+def test_contract_edit_after_approval_and_unapproved(case):
+    case[0]["body_edits"].append("2026-09-08T11:01:00Z")
+    assert results(case)["Contract"] == (False, "contract mismatch (edited after approval)")
+    case[0]["approval_comments"][0]["user"]["login"] = "stranger"
+    assert results(case)["Contract"] == (False, "contract not approved by owner")
+
+
+@pytest.mark.parametrize("field,value", [("dirty", "false"), ("exit_status", False),
+        ("started", "yesterday"), ("ended", "2026-09-08T11:00:00Z"), ("session_id", ""),
+        ("model_id", None), ("findings", [{"id": "F1", "severity": "Blocker", "resolved": "false"}])])
+def test_malformed_receipt_makes_stage_missing(case, field, value):
+    case[1]["review"][field] = value
+    passed, reason = results(case)["Stages"]
+    assert not passed and "independent review not recorded" in reason and "parse error" in reason
+
+
+def test_wrong_author_bad_json_and_comment_checks_cannot_supply_evidence(case):
+    client, checks = populated(case)
+    comments = client.state["comments"]
+    comments[0]["user"]["login"] = "stranger"
+    comments += [comment("```receipt\n{broken\n```"),
+                 comment("```receipt\n" + json.dumps(checks) + "\n```")]
+    groups, errors = parse_receipts(comments, None, [OWNER], HEAD, case[0]["tree"])
+    assert not groups["checks"] and not groups["review"]
+    assert "receipt parse error" in errors["unknown"][0]
+
+
+def test_old_receipt_does_not_replace_current(case):
+    old = copy.deepcopy(case[1]["review"])
+    old["commit"] = "c" * 40
+    case[0]["comments"].append(comment("```receipt\n" + json.dumps(old) + "\n```"))
+    assert all(ok for ok, _ in results(case).values())
+
+
+@pytest.mark.parametrize("name,expected", [("test_g4_skipped_mandatory", True), ("test_G4", True),
+                                         ("test_g40", False), ("test_ag4", False)])
+def test_acceptance_id_whole_token(name, expected):
+    assert names_id(name, "G4") == expected
+
+
+def test_contract_sections_and_risk(case):
+    body = case[0]["issue"]["body"].replace("G13", "ABC123") + "\n## 8. Notes\n| X99 | optional |\n"
+    ids, stages = contract_policy(body, CONFIG)
+    assert "ABC123" in ids and "X99" not in ids and "adversarial" in stages
+    with pytest.raises(ValueError, match="risk missing"):
+        contract_policy(body.replace("Risk: High", "Risk: Unknown"), CONFIG)
+
+
+def test_rename_and_label_reapplication_need_owner(case):
+    state = case[0]
+    state["files"] = [{"filename": "ordinary.txt", "previous_filename": "gate/evaluate.py"}]
+    state["pr"]["labels"] = [{"name": "gate-change-approved"}]
+    state["timeline"] = [{"event": event, "label": {"name": "gate-change-approved"},
+                          "actor": {"login": author}} for event, author in
+                         [("labeled", OWNER), ("unlabeled", OWNER), ("labeled", "stranger")]]
+    assert results(case)["Protection"] == (
+        False, "protected path changed without owner approval: gate/evaluate.py")
+
+
+@pytest.mark.parametrize("mode,conclusion,exit_status", [("fail", "failure", 1), ("warn", "neutral", 0)])
+def test_missing_artifact_fails_and_warn_is_neutral(case, tmp_path, mode, conclusion, exit_status):
+    client, _ = populated(case)
+    assert publish(client, 2, None, CONFIG, mode, tmp_path / "summary") == exit_status
+    assert client.published[HEAD]["conclusion"] == conclusion
+    assert "checks not recorded" in (tmp_path / "summary").read_text()
+
+
+def test_rest_and_graphql_pagination():
+    class Pages(GitHub):
+        def request(self, path, data=None):
+            if path != "/graphql":
+                return list(range(100)) if path.endswith("&page=1") else [100]
+            first = data["variables"]["cursor"] is None
+            return {"data": {"repository": {"issue": {"lastEditedAt": None, "userContentEdits": {
+                "nodes": [{"editedAt": "first" if first else "second"}],
+                "pageInfo": {"hasNextPage": first, "endCursor": "cursor"}}}}}}
+    client = Pages("owner/repo", "unused")
+    assert client.list("issues/1/comments") == list(range(101))
+    assert client.body_edits(1) == ["first", "second"]
+
+
+def test_junit_counts_names_and_receipt(tmp_path, case):
+    path = tmp_path / "junit.xml"
+    path.write_text('<testsuites><testsuite tests="4"><testcase name="test_g1"/>'
+                    '<testcase name="test_g4"><skipped/></testcase><testsuite>'
+                    '<testcase name="test_g5"><failure/></testcase>'
+                    '<testcase name="test_g13"><error/></testcase></testsuite></testsuite></testsuites>')
+    tests = junit_tests(path)
+    assert (tests["collected"], tests["passed"], tests["failed"], tests["skipped"]) == (4, 1, 2, 1)
+    identity = {key: case[1]["checks"][key] for key in ("commit", "tree", "dirty")}
+    receipt = build_receipt(path, identity, case[1]["checks"]["contract"], {"tests": "pytest"},
+                            {"setup": 0, "lint": 0, "tests": 1},
+                            "2026-09-08T12:00:00Z", "2026-09-08T12:01:00Z", "test-session")
+    assert validate_receipt(receipt)["tests"]["cases"][1]["name"] == "test_g4"
+
+
+@pytest.mark.parametrize("xml", ["<broken", "<html/>", "<testsuite><testcase/></testsuite>"])
+def test_bad_junit_never_passes(tmp_path, case, xml):
+    path = tmp_path / "junit.xml"
+    path.write_text(xml)
+    receipt = build_receipt(path, {}, {}, {}, {"setup": 0, "lint": 0, "tests": 0}, "", "", "")
+    assert receipt["tests"]["collected"] == 0 and receipt["report_error"]
+
+
+def test_git_clean_tree_binding(tmp_path):
+    import subprocess
+    def git(*args):
+        subprocess.run(["git", "-C", str(tmp_path), *args], check=True, capture_output=True)
+    git("init")
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+        "commit", "--allow-empty", "-m", "isolated fixture")
+    identity = git_identity(tmp_path)
+    assert len(identity["commit"]) == 40 and len(identity["tree"]) == 40 and not identity["dirty"]
+    (tmp_path / "uncommitted").write_text("change")
+    assert git_identity(tmp_path) == {**identity, "dirty": True}
+
+
+def test_command_capture_continues_after_failures_without_host_token(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr("subprocess.check_output", lambda *a, **k: "container-id\n")
+    def run(command, **kwargs):
+        calls.append(command)
+        return type("Result", (), {"returncode": 1 if command[-1] == "lint" else 0})()
+    monkeypatch.setattr("subprocess.run", run)
+    assert run_commands(tmp_path, {"setup": "install", "lint": "lint", "tests": "pytest"},
+                        tmp_path / "logs") == {"setup": 0, "lint": 1, "tests": 0}
+    assert calls[2] == ["docker", "exec", "container-id", "sh", "-c", "pytest"]
+    assert all("GITHUB_TOKEN" not in command for command in calls)
+
+
+@pytest.mark.parametrize("field,value", [("dirty", True), ("tree", "c" * 40), ("session_id", "")])
+def test_current_bad_receipt_cannot_hide_behind_good_one(case, field, value):
+    bad = copy.deepcopy(case[1]["review"])
+    bad[field] = value
+    case[0]["comments"].append(comment("```receipt\n" + json.dumps(bad) + "\n```"))
+    assert not results(case)["Stages"][0]
+
+
+def test_exception_does_not_excuse_other_id_in_same_test(case):
+    case[0]["comments"].append(comment("Baseline exception: G4 - known baseline"))
+    case[1]["checks"]["tests"]["cases"][3]["name"] = "test_g4_g5_combined"
+    outcome(case, 3, "failed")
+    case[1]["checks"]["exit_status"] = 1
+    assert results(case)["Checks"] == (
+        False, "tests failed: test_g4_g5_combined; test job did not run to completion")
+
+
+def test_head_race_does_not_publish_new_result_on_old_head(case, tmp_path):
+    client, checks = populated(case)
+    request, calls = client.request, []
+    def racing_request(path, data=None):
+        if path == "pulls/2":
+            calls.append(path)
+            if len(calls) == 2:
+                client.state["pr"]["head"]["sha"] = "c" * 40
+        return request(path, data)
+    client.request = racing_request
+    assert publish(client, 2, checks, CONFIG, "fail", tmp_path / "summary") == 1
+    assert HEAD not in client.published
+    assert client.published["c" * 40]["conclusion"] == "failure"
+
+
+@pytest.mark.parametrize("event", [{"pull_request": {"number": 2, "head": {"sha": "old"}}},
+                                   {"issue": {"number": 2, "pull_request": {}}},
+                                   {"pull_request": {"number": 2}, "review": {}}])
+def test_cli_events_resolve_current_pr_head(case, tmp_path, monkeypatch, event):
+    client, checks = populated(case)
+    monkeypatch.setattr("gate.evaluate.GitHub", lambda *args: client)
+    event_path, checks_path = tmp_path / "event", tmp_path / "checks"
+    event_path.write_text(json.dumps(event))
+    checks_path.write_text(json.dumps(checks))
+    for key, value in {"GITHUB_EVENT_PATH": str(event_path), "GITHUB_REPOSITORY": "owner/repo",
+                       "GITHUB_TOKEN": "stub", "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+                       "GITHUB_OUTPUT": str(tmp_path / "output")}.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr("sys.argv", ["evaluate.py", "--prepare", str(tmp_path / "contract")])
+    assert main() == 0
+    assert json.loads((tmp_path / "contract").read_text()) == checks["contract"]
+    assert (tmp_path / "output").read_text() == f"head={HEAD}\n"
+    monkeypatch.setattr("sys.argv", ["evaluate.py", "--checks", str(checks_path)])
+    assert main() == 0 and client.published[HEAD]["conclusion"] == "success"
+
+
+def test_non_regular_junit_is_rejected(tmp_path):
+    import os
+    path = tmp_path / "junit.xml"
+    os.mkfifo(path)
+    with pytest.raises(ValueError, match="not a regular file"):
+        junit_tests(path)
+
+
+def test_previous_workflow_attempt_cannot_supply_current_checks(case, tmp_path):
+    client, checks = populated(case)
+    assert publish(client, 2, checks, CONFIG, "fail", tmp_path / "summary",
+                   expected_session="github:123:2:checks") == 1
+    assert "not from this workflow attempt" in client.published[HEAD]["output"]["summary"]
+
+
+def test_unavailable_api_and_truncated_file_list_fail_closed(case, tmp_path):
+    client, checks = populated(case)
+    client.state["pr"]["changed_files"] = 2
+    assert publish(client, 2, checks, CONFIG, "fail", tmp_path / "summary") == 1
+    assert "PR files incomplete" in client.published[HEAD]["output"]["summary"]
+    def unavailable(_):
+        raise OSError("API unavailable")
+    client.body_edits = unavailable
+    assert publish(client, 2, checks, CONFIG, "fail", tmp_path / "summary") == 1
+    assert "API unavailable" in client.published[HEAD]["output"]["summary"]
+
+
+@pytest.mark.parametrize("checks", [[], ["not a receipt"], "invalid", {}])
+def test_malformed_artifact_is_named_in_failure(case, tmp_path, checks):
+    client, _ = populated(case)
+    assert publish(client, 2, checks, CONFIG, "fail", tmp_path / "summary",
+                   expected_session="github:123:2:checks") == 1
+    assert "receipt parse error" in client.published[HEAD]["output"]["summary"]
