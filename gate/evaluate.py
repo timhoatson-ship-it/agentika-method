@@ -132,11 +132,23 @@ def parse_receipts(comments, checks, submitters, head, tree):
         if not blocks:
             errors.setdefault("unknown", []).append("receipt parse error: unclosed receipt fence")
             continue
+        def fail_closed_all(reason):
+            # The declared stage cannot be determined (unparseable body or unnamed/unknown
+            # stage); an edited receipt is untrusted regardless of content, so every
+            # receipt-bearing stage fails closed rather than only the one it claims to be.
+            for other in STAGES:
+                if other != "checks":
+                    errors.setdefault(other, []).append(reason)
+                    errors.setdefault("invalid_current", []).append(other)
+
         for block in blocks:
             try:
                 value = json.loads(block)
             except ValueError as exc:
-                if not edited:
+                if edited:
+                    fail_closed_all("receipt comment edited after posting and unparseable; "
+                                    "stages fail closed")
+                else:
                     errors.setdefault("unknown", []).append(f"receipt parse error: {exc}")
                 continue
             stage = value.get("stage", "unknown") if isinstance(value, dict) else "unknown"
@@ -144,13 +156,16 @@ def parse_receipts(comments, checks, submitters, head, tree):
             if stage == "checks":  # Checks are accepted only from the workflow artifact.
                 continue
             if edited:
-                # An edited or undated receipt comment cannot be trusted, current head or not;
-                # fail the stage closed rather than silently falling back to another receipt.
-                commit = value.get("commit") if isinstance(value, dict) else None
-                if stage != "unknown" and commit in (None, head):
+                # An edited or undated receipt comment cannot be trusted, current head or not:
+                # its content (including `commit`) is never read to decide anything; fail the
+                # declared stage closed, or every stage when the declared stage is unknown.
+                if stage != "unknown":
                     errors.setdefault(stage, []).append(
                         f"{stage} receipt comment edited after posting; stage fails closed")
                     errors.setdefault("invalid_current", []).append(stage)
+                else:
+                    fail_closed_all("receipt comment edited after posting and unparseable; "
+                                    "stages fail closed")
                 continue
             candidates.append((stage, value))
     for stage, value in candidates:
@@ -199,7 +214,7 @@ def checks_failures(receipt, ids, exceptions):
     if tests["collected"] == 0:
         failures.append("no tests collected")
     if receipt.get("report_error"):
-        failures.append("test report missing or malformed")
+        failures.append(f"test report missing or malformed: {receipt['report_error']}")
     def excepted(case):
         matched = {key for key in exceptions if re.fullmatch(ID, key) and names_id(case["name"], key)}
         if not matched or any(names_id(case["name"], key) for key in ids if key not in exceptions):
@@ -285,14 +300,13 @@ def evaluate(state, checks, config):
     for stage in required:
         if not receipts[stage]:
             reason = ("independent review" if stage == "review" else stage) + f" not recorded for {head}"
-            details = errors.get(stage, []) + errors.get("unknown", []) + errors.get("ignored", [])
+            details = errors.get(stage, []) + errors.get("unknown", [])
             missing.append(reason + (": " + "; ".join(details) if details else ""))
         elif stage in errors.get("invalid_current", []):
             missing.append(f"{stage}: " + "; ".join(errors[stage]))
     if errors.get("unknown") and not any(not receipts[s] for s in required):
         missing.extend(errors["unknown"])
-    record("Stages", missing, "all required stages recorded for head",
-           errors.get("ignored", []) if all(receipts[s] for s in required) else ())
+    record("Stages", missing, "all required stages recorded for head")
     checks = [checks_failures(r, ids, exceptions) for r in receipts["checks"]]
     excused = sorted({key for _, keys in checks for key in keys})
     record("Checks", [f for failures, _ in checks for f in failures]
@@ -441,11 +455,20 @@ def publish(client, number, checks, config, mode, summary_path, expected_session
         current_comments = client.list(f"issues/{number}/comments")
         current_reviews = client.list(f"pulls/{number}/reviews")
         # Compare the evidence actually evaluated, not only head and body: a comment, label
-        # or review added mid-evaluation must not be silently missed (see G-P4).
+        # or review added mid-evaluation must not be silently missed (see G-P4). Compare only
+        # the fields evaluation reads, not the raw payload: GitHub mutates fields such as a
+        # comment's reaction counts without an updated_at change, which is not a real change.
+        def comment_view(c):
+            return (c.get("id"), c.get("user", {}).get("login"), c.get("body"),
+                    c.get("created_at"), c.get("updated_at"))
+
+        def review_view(r):
+            return (r.get("id"), r.get("user", {}).get("login"), r.get("state"), r.get("commit_id"))
+
         if (current["head"]["sha"] != head or current["body"] != body
-                or json.dumps(current["labels"], sort_keys=True) != json.dumps(labels, sort_keys=True)
-                or json.dumps(current_comments, sort_keys=True) != json.dumps(state["comments"], sort_keys=True)
-                or json.dumps(current_reviews, sort_keys=True) != json.dumps(state["reviews"], sort_keys=True)):
+                or [x["name"] for x in current["labels"]] != [x["name"] for x in labels]
+                or [comment_view(c) for c in current_comments] != [comment_view(c) for c in state["comments"]]
+                or [review_view(r) for r in current_reviews] != [review_view(r) for r in state["reviews"]]):
             head, identities, ids = current["head"]["sha"], [], []
             raise ValueError("PR changed during evaluation; rerun")
     except (ValueError, KeyError, TypeError, OSError) as exc:

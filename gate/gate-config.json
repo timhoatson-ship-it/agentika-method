@@ -1,7 +1,7 @@
 {
   "owners": ["timhoatson-ship-it"],
   "receipt_submitters": ["timhoatson-ship-it"],
-  "protected_paths": [".github/workflows/**", ".github/CODEOWNERS", "gate/**", "AGENTS.md", "CLAUDE.md", "PROJECT.md", ".claude/agents/**"],
+  "protected_paths": [".github/workflows/**", ".github/CODEOWNERS", "gate/**", "AGENTS.md", "CLAUDE.md", "PROJECT.md", ".claude/agents/**", "install/**", "agents/**"],
   "required_stages": {
     "Low": ["checks", "review", "verify"],
     "Medium": ["checks", "review", "verify"],

@@ -60,7 +60,10 @@ def run_commands(candidate, commands, logs):
     if reports.is_relative_to(candidate.resolve()):
         raise ValueError("reports output must be outside candidate")
     reports.mkdir(parents=True)
-    os.chmod(reports, 0o777)  # Root-in-container with --cap-drop=ALL needs this to write /work/reports.
+    # Root-in-container with --cap-drop=ALL needs this to write /work/reports. World-writable is
+    # acceptable only because the runner host is ephemeral and single-tenant for this job; a
+    # persistent or shared host would need a narrower fix (e.g. a matched container UID).
+    os.chmod(reports, 0o777)
     (candidate / "reports").mkdir()
     container, exits = None, dict.fromkeys(commands, 125)
     try:
@@ -82,6 +85,10 @@ def run_commands(candidate, commands, logs):
     finally:
         if container:
             subprocess.run(["docker", "rm", "--force", container], capture_output=True, check=False)
+    try:
+        (candidate / "reports").rmdir()  # Leave no trace of the mountpoint for a later run.
+    except OSError:
+        pass  # Non-empty (candidate wrote into it) or already gone; leave for diagnosis.
     return exits
 
 

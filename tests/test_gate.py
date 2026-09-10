@@ -270,7 +270,19 @@ def test_owner_controlled_workflow_and_codeowners():
     assert re.search(rf"(?m)^    uses: {OWNER}/agentika-method/\.github/workflows/gate\.yml@[0-9a-f]{{40}}$", caller)
     owners = (ROOT / ".github/CODEOWNERS").read_text().splitlines()
     assert owners == [f"/{path} @{OWNER}" for path in (".github/", "gate/", "AGENTS.md", "CLAUDE.md",
-                                                     "PROJECT.md", ".claude/agents/", ".github/CODEOWNERS")]
+                                                     "PROJECT.md", ".claude/agents/", "install/", "agents/",
+                                                     ".github/CODEOWNERS")]
+
+
+def test_protected_instruction_sources_match_shipped_copies():
+    # AGENTS.md, CLAUDE.md and .claude/agents/** are protected, but their shipped sources under
+    # install/ and agents/ are not the file the gate matches: those sources must stay protected
+    # and byte-identical to what they install, or a candidate could smuggle a divergent source
+    # past review (see Q3).
+    for source, shipped in (("install/AGENTS.md", "AGENTS.md"), ("install/CLAUDE.md", "CLAUDE.md"),
+                            ("agents/verifier.md", ".claude/agents/verifier.md")):
+        assert (ROOT / source).read_bytes() == (ROOT / shipped).read_bytes()
+    assert "install/**" in CONFIG["protected_paths"] and "agents/**" in CONFIG["protected_paths"]
 
 
 @pytest.mark.parametrize("author,key", [("stranger", "G4"), (OWNER, "G5"), (OWNER, "G4")])
@@ -417,6 +429,9 @@ def test_command_capture_continues_after_failures_without_host_token(tmp_path, m
                         logs) == {"setup": 0, "lint": 1, "tests": 0}
     assert calls[2] == ["docker", "exec", "container-id", "sh", "-c", "pytest"]
     assert all("GITHUB_TOKEN" not in command for command in calls)
+    # The empty mountpoint must not survive the run, or a second run against the same checkout
+    # fails closed with "reports path exists in candidate" (see Q5).
+    assert not (candidate / "reports").exists()
 
 
 @pytest.mark.skipif(not shutil.which("docker") or subprocess.run(
@@ -445,15 +460,20 @@ def test_exception_does_not_excuse_other_id_in_same_test(case):
     assert results(case)["Checks"] == (False, "tests failed: test_g4_g5_combined")
 
 
-@pytest.mark.parametrize("field", ["head", "body", "comments"])
+@pytest.mark.parametrize("field", ["head", "body", "labels", "comments", "reviews"])
 def test_pr_race_fails_on_current_head(case, tmp_path, field):
     client, checks = populated(case)
     request, calls = client.request, []
     def racing_request(path, data=None):
         if path == "pulls/2":
             calls.append(path)
-            if len(calls) == 2 and field in ("head", "body"):
-                client.state["pr"][field] = {"sha": "c" * 40} if field == "head" else "edited body"
+            if len(calls) == 2 and field in ("head", "body", "labels"):
+                if field == "head":
+                    client.state["pr"]["head"] = {"sha": "c" * 40}
+                elif field == "body":
+                    client.state["pr"]["body"] = "edited body"
+                else:
+                    client.state["pr"]["labels"] = [{"name": "late-arrival"}]
         return request(path, data)
     client.request = racing_request
     listed, list_calls = client.list, []
@@ -464,12 +484,49 @@ def test_pr_race_fails_on_current_head(case, tmp_path, field):
                 # Reassign rather than mutate in place, so the state["comments"] list load_state
                 # already captured stays the pre-race snapshot.
                 client.state["comments"] = client.state["comments"] + [comment("late arrival")]
+        elif field == "reviews" and path == "pulls/2/reviews":
+            list_calls.append(path)
+            if len(list_calls) == 2:
+                client.state["reviews"] = client.state["reviews"] + [
+                    {"id": 999, "user": {"login": OWNER}, "state": "APPROVED", "commit_id": HEAD}]
         return listed(path)
     client.list = racing_list
     assert publish(client, 2, checks, CONFIG, "fail", tmp_path / "summary") == 1
     current = "c" * 40 if field == "head" else HEAD
     assert list(client.published) == [current]
     assert client.published[current]["conclusion"] == "failure"
+    assert "PR changed during evaluation; rerun" in (tmp_path / "summary").read_text()
+
+
+def test_pr_race_ignores_reaction_only_comment_change(case, tmp_path):
+    # A reaction count changes without an updated_at change or any real event; the evaluated
+    # projection must not treat that as "PR changed during evaluation" (see Q2).
+    client, checks = populated(case)
+    listed, list_calls = client.list, []
+    def racing_list(path):
+        if path == "issues/2/comments":
+            list_calls.append(path)
+            if len(list_calls) == 2:
+                client.state["comments"] = [{**c, "reactions": {"+1": 3}}
+                                            for c in client.state["comments"]]
+        return listed(path)
+    client.list = racing_list
+    assert publish(client, 2, checks, CONFIG, "fail", tmp_path / "summary") == 0
+    assert client.published[HEAD]["conclusion"] == "success"
+
+
+def test_pr_race_still_fails_on_comment_body_change(case, tmp_path):
+    client, checks = populated(case)
+    listed, list_calls = client.list, []
+    def racing_list(path):
+        if path == "issues/2/comments":
+            list_calls.append(path)
+            if len(list_calls) == 2:
+                client.state["comments"] = [{**c, "body": c["body"] + " edited"}
+                                            for c in client.state["comments"]]
+        return listed(path)
+    client.list = racing_list
+    assert publish(client, 2, checks, CONFIG, "fail", tmp_path / "summary") == 1
     assert "PR changed during evaluation; rerun" in (tmp_path / "summary").read_text()
 
 
@@ -509,6 +566,37 @@ def test_edited_blocker_receipt_does_not_fall_back_to_earlier_valid_receipt(case
     rules = {r: (ok, reason) for r, ok, reason in evaluate(load_state(client, 2), checks, CONFIG)}
     assert rules["Stages"] == (False,
         "review: review receipt comment edited after posting; stage fails closed")
+
+
+def test_edited_receipt_with_rewritten_commit_still_fails_closed(case, tmp_path):
+    # An edited comment's body is untrusted, including `commit`: rewriting it away from head
+    # must not let the edited receipt escape the fail-closed rule (see G-P3/Q1).
+    client, checks = populated(case)
+    blocker = copy.deepcopy(case[1]["review"])
+    blocker["findings"] = [{"id": "F1", "severity": "Blocker", "resolved": False}]
+    blocker["commit"] = "c" * 40
+    later = comment("```receipt\n" + json.dumps(blocker) + "\n```")
+    later["updated_at"] = "2026-09-08T13:00:00Z"  # Edited after posting.
+    client.state["comments"].append(later)
+    rules = {r: (ok, reason) for r, ok, reason in evaluate(load_state(client, 2), checks, CONFIG)}
+    assert rules["Stages"] == (False,
+        "review: review receipt comment edited after posting; stage fails closed")
+    assert publish(client, 2, checks, CONFIG, "fail", tmp_path / "summary") == 1
+
+
+def test_edited_comment_with_broken_json_fails_all_stages_closed(case, tmp_path):
+    # Broken JSON in an edited comment cannot even be inspected for a declared stage, so every
+    # receipt-bearing stage must fail closed rather than the receipt being silently dropped.
+    client, checks = populated(case)
+    later = comment("```receipt\n{not json\n```")
+    later["updated_at"] = "2026-09-08T13:00:00Z"  # Edited after posting.
+    client.state["comments"].append(later)
+    rules = {r: (ok, reason) for r, ok, reason in evaluate(load_state(client, 2), checks, CONFIG)}
+    ok, reason = rules["Stages"]
+    assert not ok
+    for stage in ("review", "verify", "adversarial"):
+        assert f"{stage}: receipt comment edited after posting and unparseable; stages fail closed" in reason
+    assert publish(client, 2, checks, CONFIG, "fail", tmp_path / "summary") == 1
 
 
 @pytest.mark.parametrize("push", ["committed", "head_ref_force_pushed"])
