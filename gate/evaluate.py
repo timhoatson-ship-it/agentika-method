@@ -16,14 +16,27 @@ REF = re.compile(r"Contract: (CHG-\d+) v(\d+) \(#(\d+)\)")
 ID = r"[A-Z]{1,3}\d{1,3}"
 
 
+FENCE = re.compile(r"(?ms)^[ \t]{0,3}(`{3,}|~{3,})[^\n]*\n.*?^[ \t]{0,3}\1[ \t]*$")
+
+
 def parse_contract_line(body):
-    # A contract line must be visible in the rendered PR body: strip HTML comments and fenced
-    # code blocks first, so a line hidden inside either cannot satisfy the reference.
-    visible = re.sub(r"(?s)<!--.*?-->", "", body or "")
-    visible = re.sub(r"(?s)```.*?```", "", visible)
-    lines = [line.strip() for line in visible.splitlines()
-             if line.strip().startswith("Contract:")]
-    match = REF.fullmatch(lines[0]) if len(lines) == 1 else None
+    # A contract line must be visible in the rendered PR body. Only fences that start a line
+    # (``` or ~~~, per CommonMark) are stripped as code; a ``` occurring mid-line is not a fence
+    # and stays visible. HTML comments are stripped when terminated; an unterminated `<!--` hides
+    # everything to the end of the body, matching GitHub's own rendering. This guarantees only
+    # that stripping never *hides* a line GitHub would show — it does not by itself guarantee a
+    # stripped line was really hidden, so as a cross-check the raw body and the stripped body
+    # must agree on exactly one `Contract:` line; any other outcome (a decoy inside a hidden or
+    # fenced region, or disagreement from an edge case) is rejected as malformed rather than
+    # guessed at.
+    raw = body or ""
+    visible = FENCE.sub("", raw)
+    visible = re.sub(r"(?s)<!--.*?-->", "", visible)
+    if "<!--" in visible:
+        visible = visible[:visible.index("<!--")]
+    raw_lines = [line.strip() for line in raw.splitlines() if line.strip().startswith("Contract:")]
+    lines = [line.strip() for line in visible.splitlines() if line.strip().startswith("Contract:")]
+    match = (REF.fullmatch(lines[0]) if len(lines) == 1 and len(raw_lines) == 1 else None)
     if not match:
         raise ValueError("contract reference missing or malformed")
     return match[1], match[2], int(match[3])
@@ -233,7 +246,15 @@ def checks_failures(receipt, ids, exceptions):
     for key in ids:
         dedicated = [case for case in tests["cases"] if names_id(case["name"], key)
                     and not any(names_id(case["name"], other) for other in ids if other != key)]
-        if not any(case["outcome"] == "passed" for case in dedicated):
+        skipped = [case["name"] for case in dedicated if case["outcome"] == "skipped"]
+        if skipped:
+            # A skipped dedicated case fails the rule even if another dedicated case for the
+            # same ID passed: a passing sibling must not silently excuse the skip.
+            if key in exceptions:
+                excused.add(key)
+            else:
+                failures.append(f"mandatory acceptance ID {key} skipped: " + ", ".join(skipped))
+        elif not any(case["outcome"] == "passed" for case in dedicated):
             if key in exceptions:
                 excused.add(key)
             else:
@@ -336,8 +357,12 @@ def evaluate(state, checks, config):
                 failures.append(f"verification {key} is not PASS with category observed")
     record("Verify", failures or ([] if receipts["verify"] else ["verify not recorded"]),
            "all mandatory IDs observed PASS (agent-reported in v0)")
+    # Casefold both sides: on a case-insensitive filesystem (e.g. the owner's own machine, where
+    # subagent sessions run) a differently-cased path overwrites the protected file on checkout,
+    # so matching must not depend on the filesystem's case sensitivity either.
     paths = sorted({f[key] for f in state["files"] for key in ("filename", "previous_filename")
-                    if key in f and any(fnmatchcase(f[key], p) for p in config["protected_paths"])})
+                    if key in f and any(fnmatchcase(f[key].casefold(), p.casefold())
+                                        for p in config["protected_paths"])})
     approved, predates = protected_approval(pr, state["timeline"], state["reviews"], config["owners"])
     record("Protection", ["protected path changed without owner approval: " + ", ".join(paths)
                           + (" (label predates the current head)" if predates else "")]
@@ -360,7 +385,9 @@ def render_summary(head, rules, receipts=(), ids=()):
               for rule, ok, reason in rules]
     receipts = list(receipts)
     cases = [c for r in receipts if r["stage"] == "checks" for c in r["tests"]["cases"]]
-    lines += [""] + [f"{cell(key)} ← " + (", ".join(cell(c["name"]) for c in cases
+    def named(c):
+        return cell(c["name"]) + ("" if c["outcome"] == "passed" else f" ({c['outcome']})")
+    lines += [""] + [f"{cell(key)} ← " + (", ".join(named(c) for c in cases
                      if names_id(c["name"], key)) or "none") + "  " for key in ids]
     lines += ["", ("Checks: observed execution. Review / verify / adversarial: agent-reported; "
                    "model authorship is not attested in v0.")]

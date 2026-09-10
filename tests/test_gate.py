@@ -114,9 +114,27 @@ def test_g3_no_tests_collected(case):
 def test_g4_skipped_mandatory_id(case, absent):
     if absent:
         case[1]["checks"]["tests"]["cases"][3]["name"] = "test_unrelated"
+        assert results(case)["Checks"] == (False, "mandatory acceptance ID G4 has no dedicated test")
     else:
         outcome(case, 3, "skipped")
-    assert results(case)["Checks"] == (False, "mandatory acceptance ID G4 has no dedicated test")
+        assert results(case)["Checks"] == (False, "mandatory acceptance ID G4 skipped: test_g4_skip")
+
+
+def test_g4_skipped_dedicated_case_fails_even_if_another_dedicated_case_passed(case, tmp_path):
+    # A skipped dedicated case for a mandatory ID must fail the rule even when a sibling
+    # dedicated case for the same ID passed: the old rule only checked "any passed" and silently
+    # ignored a skipped case as long as another one happened to pass (see G4).
+    tests = case[1]["checks"]["tests"]
+    tests["cases"].append({"name": "test_g4_extra", "outcome": "skipped"})
+    tests["collected"] = len(tests["cases"])
+    for key in ("passed", "failed", "skipped"):
+        tests[key] = sum(c["outcome"] == key for c in tests["cases"])
+    assert results(case)["Checks"] == (False, "mandatory acceptance ID G4 skipped: test_g4_extra")
+    client, checks = populated(case)
+    assert publish(client, 2, checks, CONFIG, "fail", tmp_path / "summary") == 1
+    summary = (tmp_path / "summary").read_text()
+    assert "mandatory acceptance ID G4 skipped: test_g4_extra" in summary
+    assert "G4 ← test_g4_skip, test_g4_extra (skipped)" in summary
 
 
 def test_combined_case_alone_satisfies_no_mandatory_id():
@@ -184,7 +202,7 @@ def test_g8_unresolved_blocker(case, stage):
 
 @pytest.mark.parametrize("path", [".github/workflows/gate.yml", ".github/workflows/delivery-gate.yml",
                          "gate/gate-config.json", ".github/CODEOWNERS", "AGENTS.md", "CLAUDE.md", "PROJECT.md",
-                         ".claude/agents/reviewer.md"])
+                         ".claude/agents/reviewer.md", ".claude/settings.json", ".claude-plugin/plugin.json"])
 def test_g9_protected_paths_need_owner(case, path):
     state = case[0]
     state["files"] = [{"filename": path}]
@@ -281,10 +299,46 @@ def test_contract_line_hidden_in_fenced_code_block_is_invisible():
         parse_contract_line(body)
 
 
-def test_contract_line_visible_despite_decoys_in_comment_and_fence():
+def test_contract_line_hidden_in_tilde_fenced_code_block_is_invisible():
+    body = "Intro\n~~~\nContract: CHG-000 v1 (#1)\n~~~\nMore text"
+    with pytest.raises(ValueError, match="contract reference missing or malformed"):
+        parse_contract_line(body)
+
+
+def test_contract_line_hidden_in_unterminated_comment_is_invisible():
+    # GitHub renders nothing after an unterminated `<!--`: the old `(?s)<!--.*?-->` strip
+    # requires a closing `-->` and leaves an unterminated comment's contents untouched, so a
+    # line hidden inside one was wrongly treated as visible.
+    body = "Intro\n<!--\nContract: CHG-000 v1 (#1)\nMore text"
+    with pytest.raises(ValueError, match="contract reference missing or malformed"):
+        parse_contract_line(body)
+
+
+def test_contract_line_visible_in_multiline_inline_span_is_not_stripped_as_a_fence():
+    # A ``` that does not start a line is not a fence GitHub renders as code; the old
+    # non-line-anchored `(?s)```.*?```` regex stripped it anyway, hiding a genuinely visible line.
+    body = "See ```context\nContract: CHG-000 v1 (#1)\nmore``` text"
+    assert parse_contract_line(body) == ("CHG-000", "1", 1)
+
+
+def test_contract_line_span_plus_unterminated_comment_fails_closed():
+    # Combines both defects: a visible line sits inside a non-fence ``` span (wrongly stripped
+    # by the old code) while a decoy line sits inside an unterminated comment (wrongly left
+    # visible by the old code); the old code resolved this to accepting the hidden decoy. The
+    # fixed parser must reject rather than pick either line.
+    body = ("See ```context\nContract: CHG-000 v1 (#1)\nmore``` text\n"
+           "<!--\nContract: CHG-111 v2 (#2)\nMore text")
+    with pytest.raises(ValueError, match="contract reference missing or malformed"):
+        parse_contract_line(body)
+
+
+def test_contract_line_rejects_decoys_in_comment_and_fence():
+    # A visible line accompanied by hidden decoys (in a terminated comment and a real fence) is
+    # now malformed and fails closed, rather than being accepted by ignoring the decoys.
     body = ("<!-- Contract: CHG-999 v9 (#9) -->\nContract: CHG-000 v1 (#1)\n"
            "```\nContract: CHG-888 v8 (#8)\n```")
-    assert parse_contract_line(body) == ("CHG-000", "1", 1)
+    with pytest.raises(ValueError, match="contract reference missing or malformed"):
+        parse_contract_line(body)
 
 
 def test_contract_parser_and_digest():
@@ -324,7 +378,8 @@ def test_owner_controlled_workflow_and_codeowners():
     assert re.search(rf"(?m)^    uses: {OWNER}/agentika-method/\.github/workflows/gate\.yml@[0-9a-f]{{40}}$", caller)
     owners = (ROOT / ".github/CODEOWNERS").read_text().splitlines()
     assert owners == [f"/{path} @{OWNER}" for path in (".github/", "gate/", "AGENTS.md", "CLAUDE.md",
-                                                     "PROJECT.md", ".claude/agents/", "install/", "agents/",
+                                                     "PROJECT.md", ".claude/", ".claude/agents/",
+                                                     ".claude-plugin/", "install/", "agents/",
                                                      "commands/", ".github/CODEOWNERS")]
 
 
@@ -406,6 +461,17 @@ def test_rename_and_label_reapplication_need_owner(case):
                          [("labeled", OWNER), ("unlabeled", OWNER), ("labeled", "stranger")]]
     assert results(case)["Protection"] == (
         False, "protected path changed without owner approval: gate/evaluate.py")
+
+
+@pytest.mark.parametrize("path", ["Agents/reviewer.md", "AGENTS.MD", ".Claude/settings.json"])
+def test_g9_protected_path_matching_is_case_insensitive(case, path):
+    # `fnmatchcase` is case-sensitive; on a case-insensitive filesystem (the owner's own machine,
+    # where subagent sessions run) a PR adding e.g. `Agents/reviewer.md` overwrites the protected
+    # `agents/reviewer.md` on checkout without tripping this rule unless both the changed path and
+    # the configured pattern are casefolded before matching (see T4).
+    state = case[0]
+    state["files"] = [{"filename": path}]
+    assert not results(case)["Protection"][0]
 
 
 @pytest.mark.parametrize("mode,conclusion,exit_status", [("fail", "failure", 1), ("warn", "neutral", 0)])
