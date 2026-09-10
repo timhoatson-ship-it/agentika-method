@@ -17,7 +17,11 @@ ID = r"[A-Z]{1,3}\d{1,3}"
 
 
 def parse_contract_line(body):
-    lines = [line.strip() for line in (body or "").splitlines()
+    # A contract line must be visible in the rendered PR body: strip HTML comments and fenced
+    # code blocks first, so a line hidden inside either cannot satisfy the reference.
+    visible = re.sub(r"(?s)<!--.*?-->", "", body or "")
+    visible = re.sub(r"(?s)```.*?```", "", visible)
+    lines = [line.strip() for line in visible.splitlines()
              if line.strip().startswith("Contract:")]
     match = REF.fullmatch(lines[0]) if len(lines) == 1 else None
     if not match:
@@ -227,12 +231,13 @@ def checks_failures(receipt, ids, exceptions):
     if receipt["exit_status"] not in (0, 1) or (receipt["exit_status"] == 1 and not tests["failed"]):
         failures.append("test job did not run to completion")
     for key in ids:
-        cases = [case for case in tests["cases"] if names_id(case["name"], key)]
-        if not cases or any(c["outcome"] == "skipped" for c in cases):
+        dedicated = [case for case in tests["cases"] if names_id(case["name"], key)
+                    and not any(names_id(case["name"], other) for other in ids if other != key)]
+        if not any(case["outcome"] == "passed" for case in dedicated):
             if key in exceptions:
                 excused.add(key)
             else:
-                failures.append(f"mandatory acceptance ID {key} skipped or absent")
+                failures.append(f"mandatory acceptance ID {key} has no dedicated test")
     return failures, excused
 
 

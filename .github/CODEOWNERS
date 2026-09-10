@@ -6,4 +6,5 @@
 /.claude/agents/ @timhoatson-ship-it
 /install/ @timhoatson-ship-it
 /agents/ @timhoatson-ship-it
+/commands/ @timhoatson-ship-it
 /.github/CODEOWNERS @timhoatson-ship-it

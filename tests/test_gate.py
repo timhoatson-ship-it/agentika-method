@@ -10,6 +10,7 @@ import pytest
 
 from gate.evaluate import (
     GitHub,
+    checks_failures,
     contract_policy,
     digest,
     evaluate,
@@ -115,7 +116,40 @@ def test_g4_skipped_mandatory_id(case, absent):
         case[1]["checks"]["tests"]["cases"][3]["name"] = "test_unrelated"
     else:
         outcome(case, 3, "skipped")
-    assert results(case)["Checks"] == (False, "mandatory acceptance ID G4 skipped or absent")
+    assert results(case)["Checks"] == (False, "mandatory acceptance ID G4 has no dedicated test")
+
+
+def test_combined_case_alone_satisfies_no_mandatory_id():
+    # One testcase naming every mandatory ID is evidence for none of them: each ID needs a case
+    # whose name matches it and no other mandatory ID (see S2).
+    ids = [f"G{i}" for i in range(1, 14)]
+    combined = {"name": "test_" + "_".join(key.lower() for key in ids), "outcome": "passed"}
+    tests = {"collected": 1, "passed": 1, "failed": 0, "skipped": 0, "cases": [combined]}
+    receipt = {"setup_exit_status": 0, "lint_exit_status": 0, "exit_status": 0, "tests": tests}
+    failures, excused = checks_failures(receipt, ids, {})
+    assert not excused
+    assert failures == [f"mandatory acceptance ID {key} has no dedicated test" for key in ids]
+
+
+def test_dedicated_test_per_id_alongside_combined_case_satisfies_rule():
+    ids = [f"G{i}" for i in range(1, 14)]
+    combined = {"name": "test_" + "_".join(key.lower() for key in ids), "outcome": "passed"}
+    dedicated = [{"name": f"test_{key.lower()}_example", "outcome": "passed"} for key in ids]
+    cases = [combined] + dedicated
+    tests = {"collected": len(cases), "passed": len(cases), "failed": 0, "skipped": 0, "cases": cases}
+    receipt = {"setup_exit_status": 0, "lint_exit_status": 0, "exit_status": 0, "tests": tests}
+    failures, excused = checks_failures(receipt, ids, {})
+    assert not failures and not excused
+
+
+def test_gate_own_suite_satisfies_mandatory_ids_from_fixture():
+    # The gate's own G1-G13 tests are already named one-per-ID (see fixture cases); the repo's
+    # own checks receipt must satisfy the new dedicated-test rule with no exceptions needed.
+    fixture = json.loads((ROOT / "tests/fixtures/happy.json").read_text())
+    ids = [f"G{i}" for i in range(1, 14)]
+    receipt = {**fixture["receipt"], **fixture["stages"]["checks"]}
+    failures, excused = checks_failures(receipt, ids, {})
+    assert not failures and not excused
 
 
 @pytest.mark.parametrize("field,value,reason", [("lint_exit_status", 1, "lint failed"),
@@ -233,6 +267,26 @@ def test_contract_line_rejects_ambiguous_references(body):
         parse_contract_line(body)
 
 
+def test_contract_line_hidden_in_html_comment_is_invisible():
+    # The rendered PR body never shows the contents of an HTML comment; a contract line inside
+    # one must not satisfy the reference (see S3).
+    body = "Intro\n<!--\nContract: CHG-000 v1 (#1)\n-->\nMore text"
+    with pytest.raises(ValueError, match="contract reference missing or malformed"):
+        parse_contract_line(body)
+
+
+def test_contract_line_hidden_in_fenced_code_block_is_invisible():
+    body = "Intro\n```\nContract: CHG-000 v1 (#1)\n```\nMore text"
+    with pytest.raises(ValueError, match="contract reference missing or malformed"):
+        parse_contract_line(body)
+
+
+def test_contract_line_visible_despite_decoys_in_comment_and_fence():
+    body = ("<!-- Contract: CHG-999 v9 (#9) -->\nContract: CHG-000 v1 (#1)\n"
+           "```\nContract: CHG-888 v8 (#8)\n```")
+    assert parse_contract_line(body) == ("CHG-000", "1", 1)
+
+
 def test_contract_parser_and_digest():
     assert parse_contract_line("Description\nContract: CHG-123 v2 (#456)") == ("CHG-123", "2", 456)
     expected = hashlib.sha256(b"line 1\nline 2 ").hexdigest()
@@ -271,7 +325,7 @@ def test_owner_controlled_workflow_and_codeowners():
     owners = (ROOT / ".github/CODEOWNERS").read_text().splitlines()
     assert owners == [f"/{path} @{OWNER}" for path in (".github/", "gate/", "AGENTS.md", "CLAUDE.md",
                                                      "PROJECT.md", ".claude/agents/", "install/", "agents/",
-                                                     ".github/CODEOWNERS")]
+                                                     "commands/", ".github/CODEOWNERS")]
 
 
 def test_protected_instruction_sources_match_shipped_copies():
@@ -291,7 +345,8 @@ def test_baseline_exception_needs_owner_and_matching_id(case, author, key):
     outcome(case, 3, "failed")
     case[1]["checks"]["exit_status"] = 1
     assert results(case)["Checks"] == ((True, "checks satisfied with baseline exception for G4 (observed)")
-        if author == OWNER and key == "G4" else (False, "tests failed: test_g4_skip"))
+        if author == OWNER and key == "G4" else (False,
+        "tests failed: test_g4_skip; mandatory acceptance ID G4 has no dedicated test"))
 
 
 def test_contract_edit_after_approval_and_unapproved(case):
