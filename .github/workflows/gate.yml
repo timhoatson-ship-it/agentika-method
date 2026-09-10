@@ -97,5 +97,4 @@ jobs:
       - name: Evaluate and publish delivery-gate
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          GATE_MODE: ${{ vars.GATE_MODE || 'fail' }}
-        run: python -I gate/evaluate.py --mode "$GATE_MODE"
+        run: python -I gate/evaluate.py --mode fail

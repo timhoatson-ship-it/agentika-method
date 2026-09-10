@@ -256,7 +256,8 @@ def test_contract_header_mismatch(case, old, new):
 def test_owner_controlled_workflow_and_codeowners():
     workflow = (ROOT / ".github/workflows/gate.yml").read_text()
     assert "      mode:" not in workflow and "inputs.mode" not in workflow
-    assert "GATE_MODE: ${{ vars.GATE_MODE || 'fail' }}" in workflow
+    assert "GATE_MODE" not in workflow
+    assert "python -I gate/evaluate.py --mode fail" in workflow
     assert "artifact_id: ${{ steps.upload.outputs.artifact-id }}" in workflow
     assert "artifact-ids: ${{ needs.checks.outputs.artifact_id }}" in workflow
     assert "if: needs.checks.outputs.artifact_id != ''" in workflow and "merge-multiple: true" in workflow
@@ -425,6 +426,7 @@ def test_real_docker_reports_mount(tmp_path):
     candidate.mkdir()
     assert run_commands(candidate, {"tests": "echo ok > /work/reports/junit.xml"}, logs) == {"tests": 0}
     assert (logs / "reports/junit.xml").read_text() == "ok\n"
+    assert (logs / "reports").stat().st_mode & 0o777 == 0o777  # Mode required before docker run.
 
 
 @pytest.mark.parametrize("field,value", [("dirty", True), ("tree", "c" * 40), ("session_id", "")])
@@ -443,17 +445,27 @@ def test_exception_does_not_excuse_other_id_in_same_test(case):
     assert results(case)["Checks"] == (False, "tests failed: test_g4_g5_combined")
 
 
-@pytest.mark.parametrize("field", ["head", "body"])
+@pytest.mark.parametrize("field", ["head", "body", "comments"])
 def test_pr_race_fails_on_current_head(case, tmp_path, field):
     client, checks = populated(case)
     request, calls = client.request, []
     def racing_request(path, data=None):
         if path == "pulls/2":
             calls.append(path)
-            if len(calls) == 2:
+            if len(calls) == 2 and field in ("head", "body"):
                 client.state["pr"][field] = {"sha": "c" * 40} if field == "head" else "edited body"
         return request(path, data)
     client.request = racing_request
+    listed, list_calls = client.list, []
+    def racing_list(path):
+        if field == "comments" and path == "issues/2/comments":
+            list_calls.append(path)
+            if len(list_calls) == 2:
+                # Reassign rather than mutate in place, so the state["comments"] list load_state
+                # already captured stays the pre-race snapshot.
+                client.state["comments"] = client.state["comments"] + [comment("late arrival")]
+        return listed(path)
+    client.list = racing_list
     assert publish(client, 2, checks, CONFIG, "fail", tmp_path / "summary") == 1
     current = "c" * 40 if field == "head" else HEAD
     assert list(client.published) == [current]
@@ -474,12 +486,29 @@ def test_edited_or_undated_comments_are_ignored(case, tmp_path, kind, field, val
     rule = {"receipt": "Stages", "approval": "Contract", "baseline exception": "Checks"}[kind]
     rules = {r: (ok, reason) for r, ok, reason in evaluate(load_state(client, 2), checks, CONFIG)}
     assert not rules[rule][0]
-    reason = "edited after posting" if value else "missing timestamps"
     assert publish(client, 2, checks, CONFIG, "fail", tmp_path / "summary") == 1
-    assert f"{kind} comment {reason}; ignored" in (tmp_path / "summary").read_text()
     if kind == "receipt":
+        # An edited or undated receipt comment fails its stage closed, regardless of which
+        # timestamp is missing/changed, rather than being silently ignored (see G-P3).
         assert rules[rule] == (False, (f"independent review not recorded for {HEAD}: "
-                                      f"receipt comment {reason}; ignored"))
+                                      "review receipt comment edited after posting; stage fails closed"))
+        assert ("review receipt comment edited after posting; stage fails closed"
+                in (tmp_path / "summary").read_text())
+    else:
+        reason = "edited after posting" if value else "missing timestamps"
+        assert f"{kind} comment {reason}; ignored" in (tmp_path / "summary").read_text()
+
+
+def test_edited_blocker_receipt_does_not_fall_back_to_earlier_valid_receipt(case, tmp_path):
+    client, checks = populated(case)
+    blocker = copy.deepcopy(case[1]["review"])
+    blocker["findings"] = [{"id": "F1", "severity": "Blocker", "resolved": False}]
+    later = comment("```receipt\n" + json.dumps(blocker) + "\n```")
+    later["updated_at"] = "2026-09-08T13:00:00Z"  # Edited after posting.
+    client.state["comments"].append(later)
+    rules = {r: (ok, reason) for r, ok, reason in evaluate(load_state(client, 2), checks, CONFIG)}
+    assert rules["Stages"] == (False,
+        "review: review receipt comment edited after posting; stage fails closed")
 
 
 @pytest.mark.parametrize("push", ["committed", "head_ref_force_pushed"])

@@ -124,21 +124,35 @@ def parse_receipts(comments, checks, submitters, head, tree):
     for comment in comments:
         if comment["user"]["login"].lower() not in {s.lower() for s in submitters}:
             continue
-        if "```receipt" in comment["body"] and not unedited(
-                comment, "receipt", errors.setdefault("ignored", [])):
+        if "```receipt" not in comment["body"]:
             continue
+        created, updated = comment.get("created_at"), comment.get("updated_at")
+        edited = not (created and updated and created == updated)
         blocks = re.findall(r"(?ms)^```receipt\s*\n(.*?)^```\s*$", comment["body"])
+        if not blocks:
+            errors.setdefault("unknown", []).append("receipt parse error: unclosed receipt fence")
+            continue
         for block in blocks:
             try:
                 value = json.loads(block)
-                stage = value.get("stage", "unknown") if isinstance(value, dict) else "unknown"
-                stage = stage if isinstance(stage, str) and stage in STAGES else "unknown"
-                if stage != "checks":  # Checks are accepted only from the workflow artifact.
-                    candidates.append((stage, value))
             except ValueError as exc:
-                errors.setdefault("unknown", []).append(f"receipt parse error: {exc}")
-        if "```receipt" in comment["body"] and not blocks:
-            errors.setdefault("unknown", []).append("receipt parse error: unclosed receipt fence")
+                if not edited:
+                    errors.setdefault("unknown", []).append(f"receipt parse error: {exc}")
+                continue
+            stage = value.get("stage", "unknown") if isinstance(value, dict) else "unknown"
+            stage = stage if isinstance(stage, str) and stage in STAGES else "unknown"
+            if stage == "checks":  # Checks are accepted only from the workflow artifact.
+                continue
+            if edited:
+                # An edited or undated receipt comment cannot be trusted, current head or not;
+                # fail the stage closed rather than silently falling back to another receipt.
+                commit = value.get("commit") if isinstance(value, dict) else None
+                if stage != "unknown" and commit in (None, head):
+                    errors.setdefault(stage, []).append(
+                        f"{stage} receipt comment edited after posting; stage fails closed")
+                    errors.setdefault("invalid_current", []).append(stage)
+                continue
+            candidates.append((stage, value))
     for stage, value in candidates:
         if isinstance(value, dict) and value.get("commit") not in (None, head):
             errors.setdefault(stage, []).append("evidence stale")
@@ -409,7 +423,7 @@ def publish(client, number, checks, config, mode, summary_path, expected_session
     if mode not in ("fail", "warn"):
         raise ValueError("mode must be fail or warn")
     pr = client.request(f"pulls/{number}")
-    head, body, identities, ids = pr["head"]["sha"], pr["body"], [], []
+    head, body, labels, identities, ids = pr["head"]["sha"], pr["body"], list(pr["labels"]), [], []
     try:
         if (isinstance(checks, dict) and checks and expected_session
                 and checks.get("session_id") != expected_session):
@@ -424,7 +438,14 @@ def publish(client, number, checks, config, mode, summary_path, expected_session
                                     head, state["tree"])
         identities = [r for group in groups.values() for r in group]
         current = client.request(f"pulls/{number}")
-        if current["head"]["sha"] != head or current["body"] != body:
+        current_comments = client.list(f"issues/{number}/comments")
+        current_reviews = client.list(f"pulls/{number}/reviews")
+        # Compare the evidence actually evaluated, not only head and body: a comment, label
+        # or review added mid-evaluation must not be silently missed (see G-P4).
+        if (current["head"]["sha"] != head or current["body"] != body
+                or json.dumps(current["labels"], sort_keys=True) != json.dumps(labels, sort_keys=True)
+                or json.dumps(current_comments, sort_keys=True) != json.dumps(state["comments"], sort_keys=True)
+                or json.dumps(current_reviews, sort_keys=True) != json.dumps(state["reviews"], sort_keys=True)):
             head, identities, ids = current["head"]["sha"], [], []
             raise ValueError("PR changed during evaluation; rerun")
     except (ValueError, KeyError, TypeError, OSError) as exc:
