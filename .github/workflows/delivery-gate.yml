@@ -13,8 +13,8 @@ permissions:
 jobs:
   delivery-gate:
     concurrency:
-      group: delivery-gate-${{ github.event.pull_request.number || github.event.issue.number }}
-      cancel-in-progress: true
+      group: delivery-gate-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
     uses: timhoatson-ship-it/agentika-method/.github/workflows/gate.yml@d189b98796fba7e15dc106af10b31196f8cdd4c3
     with:
       lint_command: python -m ruff check .

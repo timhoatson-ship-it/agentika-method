@@ -142,7 +142,8 @@ def test_h9_excepted_skipped_dedicated_test_passes(case, tmp_path):
     client, checks = populated(case)
     assert publish(client, 2, checks, CONFIG, "fail", tmp_path / "summary") == 0
     summary = (tmp_path / "summary").read_text()
-    assert "checks satisfied with baseline exception for G4 (observed)" in summary
+    assert ("checks satisfied with baseline exception for G4 "
+           "(candidate-authored, not independently observed)") in summary
     assert "G4 ← test_g4_skip (skipped)" in summary
 
 
@@ -236,7 +237,11 @@ def test_g9_protected_paths_need_owner(case, path):
                          "AGENTS.md\t",  # R3: trailing tab stripped like a trailing space or dot.
                          "templates/pr-report.md", "vendor/CODEOWNERS",  # R3: templates/**, **/codeowners.
                          ".ruff.toml", "conftest.py", "tests/conftest.py", "pytest.ini",
-                         "CLAUDE.local.md"])  # R7: check-configuration override files.
+                         "CLAUDE.local.md",  # R7: check-configuration override files.
+                         "tests/ruff.toml", "CODEOWNERS",  # S2a: nested ruff config; root CODEOWNERS.
+                         "tests/.ruff.toml", "tests/pyproject.toml",  # S2a: nested ruff/pyproject.
+                         ".pytest.ini", "tests/.pytest.ini", "tests/pytest.ini", "tests/tox.ini",
+                         "tests/setup.cfg", ".ignore", "tests/.ignore"])  # S3: cheap-to-protect names.
 def test_h4_protected_paths_normalised(case, path):
     # H4: paths missed in CHG-000, plus Unicode/trailing-character edge cases; patterns stay
     # lower-case by convention (only the candidate path side is normalised).
@@ -305,17 +310,21 @@ def test_h2_failure_verdict_names_rule(case, tmp_path):
 def test_g12_exception_excuses_only_named_id_and_is_visible(case):
     text = "Baseline exception: G4 — pre-existing environment failure"
     case[0]["comments"].append(comment(text))
-    assert results(case)["Checks"] == (True, "lint and tests passed (observed)")
+    assert results(case)["Checks"] == (True, ("lint and tests ran; exit statuses and report as "
+                                       "produced by the candidate's own commands "
+                                       "(candidate-authored, not independently observed)"))
     outcome(case, 3, "failed")
     case[1]["checks"]["exit_status"] = 1
     case[1]["verify"]["results"][3]["result"] = "FAIL"
     rules = results(case)
     assert all(ok for ok, _ in rules.values())
-    assert rules["Checks"] == (True, "checks satisfied with baseline exception for G4 (observed)")
+    assert rules["Checks"] == (True, ("checks satisfied with baseline exception for G4 "
+                               "(candidate-authored, not independently observed)"))
     assert text in render_summary(HEAD, [(key, *value) for key, value in rules.items()])
     case[0]["comments"].append(comment("Baseline exception: lint — pre-existing lint failure"))
     case[1]["checks"]["lint_exit_status"] = 1
-    assert results(case)["Checks"] == (True, "checks satisfied with baseline exception for G4, LINT (observed)")
+    assert results(case)["Checks"] == (True, ("checks satisfied with baseline exception for G4, "
+                                       "LINT (candidate-authored, not independently observed)"))
     outcome(case, 4, "failed")
     assert not results(case)["Checks"][0]
 
@@ -356,6 +365,16 @@ def test_h5_format_example_in_fence_is_not_a_candidate():
     # R8: a nested block of the same tag must not end the outer block at its own closer.
     *(f"Intro\n<{tag}><{tag}></{tag}>\nContract: CHG-001 v1 (#4)\n</{tag}>\nMore"
       for tag in ("details", "script", "style")),
+    # S2b/S2i/S4: an opener split across lines is still a real opener, whether or not it carries
+    # an attribute — the per-line scan used to miss this because the tag could never be matched
+    # within a single line.
+    "Intro\n<details\n>\nContract: CHG-001 v1 (#4)\n</details>\nMore",
+    "Intro\n<details\n open>\nContract: CHG-001 v1 (#4)\n</details>\nMore",
+    'Intro\n<details\n class="x">\nContract: CHG-001 v1 (#4)\n</details>\nMore',
+    # S2b: a decoy closer for an outer tag placed inside an open <script>/<style> region is not
+    # real; the outer <details> never closes, so the contract line stays hidden to the end.
+    *(f"Intro\n<details>\n<{tag}>\n</details>\n</{tag}>\nContract: CHG-001 v1 (#4)\nMore"
+      for tag in ("script", "style")),
 ])
 def test_h6_hidden_elements_are_invisible(body):
     # H6: these hide their contents from GitHub's rendering, like a fence or an HTML comment.
@@ -379,6 +398,24 @@ def test_contract_line_hidden_in_html_comment_is_invisible():
 
 def test_contract_line_hidden_in_fenced_code_block_is_invisible():
     body = "Intro\n```\nContract: CHG-000 v1 (#1)\n```\nMore text"
+    with pytest.raises(ValueError, match="contract reference missing or malformed"):
+        parse_contract_line(body)
+
+
+def test_comment_removal_does_not_let_tag_fragments_reassemble():
+    # S4: removing `<!-- x -->` outright let `</det<!-- x -->ails>` rejoin into a genuine-looking
+    # `</details>` closer, wrongly ending an open block early and exposing what should stay
+    # hidden; replacing the comment with a single space breaks the reassembly.
+    body = ("Intro\n<details>\n<!-- hidden -->\n</det<!-- x -->ails>\n"
+           "Contract: CHG-001 v1 (#4)\nMore")
+    with pytest.raises(ValueError, match="contract reference missing or malformed"):
+        parse_contract_line(body)
+
+
+def test_crlf_fenced_contract_line_is_still_hidden():
+    # S4: `FENCE`'s closing `$` anchors before `\n`, not before `\r\n`, so a CRLF body's fence
+    # previously never closed and its only contract line leaked through as visible.
+    body = "Intro\r\n```\r\nContract: CHG-000 v1 (#1)\r\n```\r\nMore text\r\n"
     with pytest.raises(ValueError, match="contract reference missing or malformed"):
         parse_contract_line(body)
 
@@ -466,7 +503,11 @@ def test_h3_workflow_permissions_have_no_checks_write():
     for event, required in (("pull_request", {"edited"}), ("pull_request_review", {"dismissed"})):
         types = re.search(rf"(?m)^  {event}:\n    types: \[([^\]\n]+)\]$", caller)
         assert types and required <= {t.strip() for t in types[1].split(",")}
-    assert re.search(r"(?m)^    concurrency:\n(?:      [^\n]+\n)*      cancel-in-progress: true$", caller)
+    assert re.search(r"(?m)^    concurrency:\n(?:      [^\n]+\n)*      cancel-in-progress: false$", caller)
+    # S1: a superseded run cannot overwrite a newer verdict (GitHub judges the newest check
+    # suite), so cancelling it only raced the checks job's "Set up job" step; the group is kept
+    # (queue runs on one PR in order) but no longer cancels the run in progress.
+    assert "|| github.event.issue.number" not in caller  # S2g: dead expression (no issue trigger).
     assert re.search(rf"(?m)^    uses: {OWNER}/agentika-method/\.github/workflows/gate\.yml@[0-9a-f]{{40}}$", caller)
     owners = (ROOT / ".github/CODEOWNERS").read_text().splitlines()
     assert any(line.startswith("#") and "**" in line for line in owners)  # I2: the middle-glob note.
@@ -477,7 +518,13 @@ def test_h3_workflow_permissions_have_no_checks_write():
                                                      "commands/", ".github/CODEOWNERS", ".mcp.json",
                                                      "pyproject.toml", "requirements-dev.txt",
                                                      "templates/", ".ruff.toml", "ruff.toml", "pytest.ini",
-                                                     "setup.cfg", "tox.ini", "conftest.py", "CLAUDE.local.md")]
+                                                     "setup.cfg", "tox.ini", "conftest.py", "CLAUDE.local.md",
+                                                     ".pytest.ini", ".ignore")]  # S3: cheap-to-protect names.
+    # S3: nested check-configuration files are routed for review too, via CODEOWNERS' own "**".
+    nested_rules = [line for line in owners if line.startswith("**/")]
+    assert nested_rules == [f"**/{path} @{OWNER}" for path in ("ruff.toml", ".ruff.toml", "pyproject.toml",
+                                                     "pytest.ini", ".pytest.ini", "tox.ini", "setup.cfg",
+                                                     "conftest.py", "CLAUDE.local.md", ".ignore")]
 
 
 def test_protected_instruction_sources_match_shipped_copies():
@@ -496,7 +543,8 @@ def test_baseline_exception_needs_owner_and_matching_id(case, author, key):
     case[0]["comments"].append(comment(f"Baseline exception: {key} – known baseline", author))
     outcome(case, 3, "failed")
     case[1]["checks"]["exit_status"] = 1
-    assert results(case)["Checks"] == ((True, "checks satisfied with baseline exception for G4 (observed)")
+    assert results(case)["Checks"] == ((True, ("checks satisfied with baseline exception for G4 "
+        "(candidate-authored, not independently observed)"))
         if author == OWNER and key == "G4" else (False,
         "tests failed: test_g4_skip; mandatory acceptance ID G4 has no dedicated test"))
 
@@ -576,11 +624,7 @@ def test_missing_artifact_fails_and_warn_exits_zero_but_records_failure(case, tm
     client, _ = populated(case)
     assert publish(client, 2, None, CONFIG, mode, tmp_path / "summary") == exit_status
     summary = (tmp_path / "summary").read_text()
-    if mode == "warn":
-        assert exit_status == 0
-        assert "checks not recorded" in summary  # Neutral exit still records the failed rule.
-    else:
-        assert exit_status == 1
+    assert "checks not recorded" in summary  # S2d: a neutral exit still records the failed rule.
 
 
 def test_rest_and_graphql_pagination():
@@ -947,6 +991,17 @@ def test_h10_g_examples_unchanged():
                    "is an unresolved Blocker", "protected path changed without owner approval",
                    "provider unavailable; absence is not a pass", "has no dedicated test"):
         assert reason in evaluate_source
+
+
+@pytest.mark.parametrize("path", sorted((ROOT / "gate").glob("CHG-*.md")), ids=lambda p: p.name)
+def test_s2e_every_mandatory_id_has_a_dedicated_test_function(path):
+    # S2e: parse each mirror's mandatory IDs the way the gate does, and assert a dedicated
+    # test_<id>_ function exists here, so a renamed test fails locally instead of live.
+    body = path.read_text().split("\n---\n", 1)[1].lstrip("\n")
+    ids, _ = contract_policy(body, CONFIG)
+    source = Path(__file__).read_text()
+    for key in ids:
+        assert re.search(rf"(?m)^def test_{key.lower()}_", source), f"no dedicated test for {key}"
 
 
 def test_h11_docs_name_the_job_check():

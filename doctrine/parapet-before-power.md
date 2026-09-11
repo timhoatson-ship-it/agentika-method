@@ -2,7 +2,7 @@
 
 **Prevents:** an agent that can implement also being able to change the gate, approve its own contract, bypass branch protection or grant its own release.
 
-**Home:** fence, set once at install and confirmed by the gate. It is not a per-session check and not prose an agent reads. It is: the gate in a separate repository pinned by version; branch protection requiring `delivery-gate` from that source; owner approval recorded as a GitHub action; Claude Code `permissions.deny` for protected paths; subagent tool limits; and gate rule 6 (changes to the gate call or protection files need a separate owner approval).
+**Home:** fence, set once at install and confirmed by the gate. It is not a per-session check and not prose an agent reads. It is: the gate in a separate repository pinned by version; branch protection requiring `delivery-gate / evaluate` from that source; owner approval recorded as a GitHub action; Claude Code `permissions.deny` for protected paths; subagent tool limits; and gate rule 6 (changes to the gate call or protection files need a separate owner approval).
 
 **From APH v0.5:** the capability-safety record — power granted, possible harm, parapets, forbidden actions, proof required. It survives as a block in the change contract's High-risk profile, filled once per risky change, not per session.
 

@@ -20,27 +20,45 @@ ID = r"[A-Z]{1,3}\d{1,3}"
 FENCE = re.compile(r"(?ms)^[ \t]{0,3}(`{3,}|~{3,})[^\n]*\n.*?^[ \t]{0,3}\1[ \t]*$")
 COMMENT = re.compile(r"(?s)<!--.*?-->")
 HIDDEN_TAGS = ("details", "script", "style")
-TAG_EVENT = re.compile(r"(?i)<(?:(details|script|style)\b[^>]*|/(details|script|style)\s*)>")
+TAG_EVENT = re.compile(r"(?is)<(?:(details|script|style)\b[^>]*|/(details|script|style)\s*)>")
 
 
 def _visible(text):
-    # HTML comments strip first (terminated blocks removed; an unterminated `<!--` hides to end,
-    # per GitHub). Then a per-line, per-tag depth count hides every line inside an unclosed
-    # <details>/<script>/<style> block: a line is hidden when a tag's depth is already > 0
-    # before that line's own opener/closer tokens are counted (an unterminated opener then hides
-    # to the end). This defeats a decoy closer sitting inside a (now-removed) comment or a nested
-    # block of the same tag, which the old non-greedy regex strip treated as the real terminator.
-    text = COMMENT.sub("", text)
+    # HTML comments strip first, replaced with a single space rather than removed outright, so a
+    # fragment split by a comment (`</det<!-- x -->ails>`) cannot rejoin into a real closing tag
+    # (a terminated block is fully removed; an unterminated `<!--` hides to end, per GitHub).
+    # Tag events (<details>/<script>/<style> openers and closers) are then scanned over the whole
+    # remaining text with `finditer`, not per line, so an opener split across lines
+    # (`<details\n open>`) is still recognised. A <script>/<style> region is opaque once open:
+    # every event for a *different* tag inside it (including a decoy closer for an outer
+    # <details>) is ignored until that script/style tag's own closer is reached, matching how a
+    # browser scans raw-text elements only for their own end tag; nesting of the *same* tag still
+    # counts normally, so a nested <script> or <details> block does not end the outer one early. A
+    # line is hidden when any tag's depth was already > 0 before that line began — its own
+    # opener/closer tokens take effect from the next line on, so an unterminated opener hides to
+    # the end.
+    text = COMMENT.sub(" ", text)
     start = re.search("<!--", text)
     text = text[:start.start()] if start else text
+
     depth = dict.fromkeys(HIDDEN_TAGS, 0)
-    lines = []
+    timeline = []  # (offset right after the event, depth snapshot taken once the event applies)
+    for match in TAG_EVENT.finditer(text):
+        opener, closer = match.group(1), match.group(2)
+        tag = (opener or closer).lower()
+        if tag not in ("script", "style") and (depth["script"] or depth["style"]):
+            continue  # A decoy tag sitting inside open <script>/<style> raw text is not real.
+        depth[tag] += 1 if opener else -1 if depth[tag] else 0
+        timeline.append((match.end(), dict(depth)))
+
+    lines, pos, index, state = [], 0, 0, dict.fromkeys(HIDDEN_TAGS, 0)
     for line in text.splitlines():
-        if not any(depth.values()):
+        while index < len(timeline) and timeline[index][0] <= pos:
+            state = timeline[index][1]
+            index += 1
+        if not any(state.values()):
             lines.append(line)
-        for opener, closer in TAG_EVENT.findall(line):
-            tag = (opener or closer).lower()
-            depth[tag] += 1 if opener else -1 if depth[tag] else 0
+        pos += len(line) + 1
     return "\n".join(lines)
 
 
@@ -49,7 +67,7 @@ def parse_contract_line(body):
     # one is ambiguous. The single candidate must also survive stripping of fenced code (```/~~~
     # that open a line) and <!--/<details>/<script>/<style> blocks to be accepted, so a line
     # GitHub would not render is never the reference. Residual: full Markdown isn't replicated.
-    raw = body or ""
+    raw = (body or "").replace("\r\n", "\n")  # CRLF would stop FENCE's `$` from closing a fence.
     visible = _visible(FENCE.sub("", raw))
     raw_lines = [line.strip() for line in raw.splitlines() if REF.fullmatch(line.strip())]
     lines = [line.strip() for line in visible.splitlines() if REF.fullmatch(line.strip())]
@@ -364,8 +382,10 @@ def evaluate(state, checks, config):
     excused = sorted({key for _, keys in checks for key in keys})
     record("Checks", [f for failures, _ in checks for f in failures]
            or ([] if checks else ["checks not recorded"]),
-           f"checks satisfied with baseline exception for {', '.join(excused)} (observed)"
-           if excused else "lint and tests passed (observed)")
+           (f"checks satisfied with baseline exception for {', '.join(excused)} "
+            "(candidate-authored, not independently observed)") if excused else
+           "lint and tests ran; exit statuses and report as produced by the candidate's own "
+           "commands (candidate-authored, not independently observed)")
     findings = [f"{stage} finding {f['id']} is an unresolved Blocker"
                 for stage in ("review", "adversarial") for r in receipts[stage]
                 for f in r["findings"] if f["severity"] == "Blocker" and not f["resolved"]]
@@ -415,7 +435,8 @@ def render_summary(head, rules, receipts=(), ids=()):
         return cell(c["name"]) + ("" if c["outcome"] == "passed" else f" ({c['outcome']})")
     lines += [""] + [f"{cell(key)} ← " + (", ".join(named(c) for c in cases
                      if names_id(c["name"], key)) or "none") + "  " for key in ids]
-    lines += ["", ("Checks: observed execution. Review / verify / adversarial: agent-reported; "
+    lines += ["", ("Checks: execution of candidate-authored commands recorded by the runner; "
+                   "their honesty is not proven. Review / verify / adversarial: agent-reported; "
                    "model authorship is not attested in v0.")]
     lines += [f"{cell(r['stage'])}: model_id={cell(r['model_id'])}; "
               f"session_id={cell(r['session_id'])}." for r in receipts]
@@ -477,7 +498,7 @@ def load_state(client, number, pr=None):
     try:
         _, _, issue_number = parse_contract_line(pr["body"])
     except ValueError:
-        pass  # Policy reports a missing reference instead of losing the check run.
+        pass  # Policy reports a missing reference; evaluate() renders the failure from here.
     else:
         state.update(issue=client.request(f"issues/{issue_number}"),
                      approval_comments=client.list(f"issues/{issue_number}/comments"),
