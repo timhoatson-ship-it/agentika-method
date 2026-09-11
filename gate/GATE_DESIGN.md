@@ -11,7 +11,7 @@ Consequences:
 - The candidate branch cannot change the gate's logic, because the logic is not in the candidate's repository. This satisfies `RUNNER_SPEC.md`'s "protected workflow definitions must not be silently replaced by versions from the candidate branch" without any file-level protection in the product repo.
 - Nothing on a developer's machine is trusted or defended. Local pre-commit hooks may exist for speed; they are never the boundary. The entire filesystem-hardening problem APH Lite worked on does not arise, because the gate never reads the developer's filesystem.
 - The gate's own tests (G1–G13) run in the Method repository. Product repositories inherit a tested gate by version bump.
-- Rollback is a version pin change or the mode variable (`warn` / `fail`), logged as such.
+- Rollback is a version pin change only, logged as such. The evaluator also accepts `--mode warn` for a maintainer's local diagnostic run; the published workflow always runs `--mode fail` and never selects `warn`.
 
 ## Decision 2 — approval is an owner action on GitHub
 
@@ -65,3 +65,35 @@ The check summary lists each rule as satisfied or failed with a plain-English re
 ## Size
 
 G1–G13 as tests, one workflow file, one small script to evaluate rules against receipts and the GitHub API. Under about 1,500 lines including tests is the target; if it grows past that, something is being defended that should be delegated to GitHub.
+
+## Calling the gate
+
+```yaml
+jobs:
+  gate:
+    permissions: {contents: read, pull-requests: read, issues: read, checks: write}
+    uses: timhoatson-ship-it/agentika-method/.github/workflows/gate.yml@PIN_ME
+    with:
+      lint_command: python -m ruff check .
+      test_command: python -m pytest -q --junitxml=reports/junit.xml
+```
+Replace `PIN_ME` with the frozen workflow SHA. Inputs: the two commands above and `setup_command` (default `pip install -r requirements-dev.txt`). The workflow always publishes with `python -I gate/evaluate.py --mode fail`; a repository variable would be writable by any collaborator on a personal-account repository, so mode is not configurable there. `--mode warn` remains available for a maintainer's local diagnostic run of the evaluator only.
+Trusted checkouts use `job.workflow_sha`, GitHub's workflow-context equivalent of the OIDC `job_workflow_sha` claim; `github.job_workflow_sha` is not a documented context property.
+Checks needs PR/issue read permissions to capture the current head and issue digest before execution. Candidate commands run in Python 3.12 Docker, with read-only source and writable `/tmp` and a fresh host-owned reports directory outside the checkout mounted at `/work/reports`; any candidate `reports` path is rejected. No host token or trusted checkout enters the container.
+The PR must have one `Contract: CHG-000 v1 (#1)` line. The issue's header declares its ID/version, §2 lists mandatory IDs, and §7 declares Low/Medium/High risk. Owner comment `Approved v1` approves that issue body; edits after approval fail. SHA-256 normalises CRLF to LF and removes trailing newlines.
+Submit review/verify/adversarial receipts as owner PR comments (replace placeholder SHAs/digest/session with actual invocation evidence):
+````text
+```receipt
+{"stage":"review","commit":"<40-hex head>","tree":"<40-hex tree>","dirty":false,"contract":{"id":"CHG-000","version":"1","digest":"<64-hex digest>"},"model_id":"unreported","session_id":"<boundary session>","command":"<actual invocation>","exit_status":0,"started":"2026-09-08T12:00:00Z","ended":"2026-09-08T12:01:00Z","findings":[]}
+```
+````
+Verify replaces `findings` with `results: [{"acceptance_id":"G1","result":"PASS","category":"observed"}]` for every mandatory ID; adversarial uses findings. An unavailable provider adds `status: unavailable`; absence never passes. These stages remain agent-reported in v0.
+Checks receipts include `setup_exit_status`, `lint_exit_status`, and `tests` counts plus `cases: [{"name":"test_g1_example","outcome":"passed"}]`; `exit_status` is the test exit code. Owner `Baseline exception: G4 — reason` excuses only G4 in checks/verify; `lint` excuses lint. Test exit 1 is excused only with reported failures all covered by exceptions; other nonzero exits still block. Conflicting current receipts block; old-head receipts cannot replace current evidence.
+Each mandatory ID also needs at least one non-skipped, passed test case whose name matches that ID and no other mandatory ID; a case matching several IDs is evidence for none of them, and an ID without such a dedicated case fails "mandatory acceptance ID <ID> has no dedicated test" unless a baseline exception names it.
+The summary lists the test names matching each mandatory ID for reviewer visibility; candidate-controlled tests and JUnit output do not prove test honesty in v0.
+For this personal-account repository, require a pull request with owner review before merging, require `delivery-gate` from the expected source, and require code-owner review for `.github/workflows/` and `gate/` via CODEOWNERS (A4). Ruleset required workflows are an organisation feature; this gate is `workflow_call`-only.
+The shipped `.github/CODEOWNERS` covers these and the instruction paths; enabling the repository protection that uses it is the owner's action. GitHub accepts neutral/skipped required checks, so enforcement requires the published workflow to always run `--mode fail`, which it does unconditionally; `--mode warn` is a local evaluator diagnostic only and is never published as the required check.
+G9 interprets contract §2a more strictly: the latest owner label application must follow the latest timeline `committed` or `head_ref_force_pushed` event; without such an event, the existing owner-label rule applies. An owner review on the current head also approves. Timeline `committed` events use the commit's committer date, not push time, so backdated commits can sort before a label; for protected-path PRs, prefer owner review approval on the head SHA, which GitHub binds to `commit_id`.
+Receipt, approval and baseline-exception comments must have equal creation/update timestamps. An edited or undated approval or baseline-exception comment is ignored and reported. An edited or undated receipt comment is never trusted for any purpose, including its own `commit` field: its declared stage (if the JSON parses and names one) fails closed, otherwise every receipt-bearing stage fails closed, rather than the comment being silently dropped. Approvals use creation time.
+If only the failed `evaluate` job is re-run, the run attempt increments while the checks artifact still belongs to the earlier attempt, so the session check fails closed; recover with "Re-run all jobs", not a re-run of the failed job alone.
+The `gate-change-approved` label cannot be bound to a commit; it is accepted in v0 only because the owner is this personal-account repository's sole collaborator. Once the agent runs under its own GitHub identity, owner review approval on the head (already accepted by the gate) becomes the route, and the label path can be removed.

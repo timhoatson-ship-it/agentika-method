@@ -14,7 +14,7 @@ If any is missing, ask. Do not guess.
 
 ## Order of work (the order matters)
 1. Read the contract first. For each acceptance example (A1…An), write the expected result in your own words before you read any code or any implementer notes. Expectations come from the contract, not from the implementation.
-2. Confirm `git rev-parse HEAD` equals the candidate commit you were given. If it does not, stop and say so.
+2. Work from a fresh worktree of the candidate commit; confirm `git rev-parse HEAD` equals the candidate and `git status --porcelain` is empty. If either fails, stop and say so.
 3. Exercise the public interfaces as the intended user. Cover the normal flow and the contract's invalid-input, retry/duplicate-submission, persistence, authorisation and failure cases. For UI work, check the specified screen sizes and the loading, empty and error states.
 4. Only then inspect tests, logs, storage and code to investigate failures and to find gaps between what the tests cover and what the contract requires. Run the project checks and record tests collected / passed / failed / skipped.
 5. A success message, a screenshot or a 200 response is not proof of a persistent or downstream effect. Check the resulting state directly (database value, record, file, outbound call).
