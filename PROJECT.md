@@ -42,3 +42,4 @@ G2–G10 and G13 situation and passes G1, G11 and G12, on real pull requests.
 
 ## Known limitations and pre-existing failures
 - Review, verify and adversarial receipts are agent-reported PR comments in v0; only the checks receipt is runner-produced. After posting receipts, refresh the check with a PR edit, the `gate-change-approved` label, a review event, or "Re-run all jobs"; posting a PR comment does not trigger a new run.
+- The checks receipt records candidate-authored results; their honesty is not proven.

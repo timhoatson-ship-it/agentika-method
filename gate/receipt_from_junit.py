@@ -1,4 +1,4 @@
-"""Capture candidate commands outside their container and build an observed checks receipt."""
+"""Capture candidate commands outside their container and build a runner-recorded checks receipt."""
 
 import argparse
 import json

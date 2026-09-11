@@ -375,6 +375,14 @@ def test_h5_format_example_in_fence_is_not_a_candidate():
     # real; the outer <details> never closes, so the contract line stays hidden to the end.
     *(f"Intro\n<details>\n<{tag}>\n</details>\n</{tag}>\nContract: CHG-001 v1 (#4)\nMore"
       for tag in ("script", "style")),
+    # T1: a contract line inside a multi-line start tag was wrongly visible because the old code
+    # recorded the hiding transition at match.end() (after the tag's own closing '>'), not at the
+    # line where the tag opens.
+    "Intro\n<script\nContract: CHG-001 v1 (#4)\n>\n</script>",
+    "Intro\n<details\nContract: CHG-001 v1 (#4)\n>\nBody\n</details>",
+    # T1: an opener with no closing '>' anywhere in the body never matched TAG_EVENT at all and
+    # hides nothing; GitHub still treats it as an open, unterminated tag to the end of the body.
+    "Intro\n<details\nContract: CHG-001 v1 (#4)",
 ])
 def test_h6_hidden_elements_are_invisible(body):
     # H6: these hide their contents from GitHub's rendering, like a fence or an HTML comment.
@@ -385,6 +393,26 @@ def test_h6_hidden_elements_are_invisible(body):
 def test_h6_sibling_details_blocks_still_parse():
     # R8: a legitimate body with two sibling <details> blocks either side of the visible line.
     body = "<details>a</details>\nContract: CHG-001 v1 (#4)\n<details>b</details>"
+    assert parse_contract_line(body) == ("CHG-001", "1", 4)
+
+
+@pytest.mark.parametrize("body", [
+    # T1b (adversarial B1): a `</details>` rendered as literal text must not close the block, so
+    # the real block stays open and the contract line inside it stays hidden.
+    "Intro\n<details>\nSee `</details>` for docs.\nContract: CHG-001 v1 (#4)\n</details>\nMore",
+    "Intro\n<details>\nContract: CHG-001 v1 (#4)\n    </details>\nMore",
+    ("Intro\n<details>\n| A | B |\n|---|---|\n| x | `</details>` |\n"
+     "Contract: CHG-001 v1 (#4)\n</details>\nMore"),
+])
+def test_h6b_closer_rendered_as_literal_text_does_not_close_the_block(body):
+    with pytest.raises(ValueError, match="contract reference missing or malformed"):
+        parse_contract_line(body)
+
+
+def test_h6b_inline_code_mentioning_a_tag_does_not_hide_a_following_visible_line():
+    # T1b: inline code that merely mentions `<details>` is literal text, not a real opener, so a
+    # visible contract line after it still parses.
+    body = "Uses `<details>` for docs.\nContract: CHG-001 v1 (#4)"
     assert parse_contract_line(body) == ("CHG-001", "1", 4)
 
 
@@ -422,6 +450,21 @@ def test_crlf_fenced_contract_line_is_still_hidden():
 
 def test_contract_line_hidden_in_tilde_fenced_code_block_is_invisible():
     body = "Intro\n~~~\nContract: CHG-000 v1 (#1)\n~~~\nMore text"
+    with pytest.raises(ValueError, match="contract reference missing or malformed"):
+        parse_contract_line(body)
+
+
+@pytest.mark.parametrize("body", [
+    # T1c (adversarial B2): a lone `\r` (not `\r\n`) must normalise the same as CRLF.
+    "Intro\r```\rContract: CHG-000 v1 (#1)\r```\rMore text\r",
+    # A closer at least as long as the opener still closes the fence.
+    "Intro\n```\nContract: CHG-001 v1 (#4)\n````\nMore",
+    # A closing fence with trailing text is not a closer, so the fence stays open to the end.
+    "Intro\n```\nContract: CHG-001 v1 (#4)\n``` trailing\nMore",
+    # An opener with no closer anywhere in the body hides everything to the end.
+    "Intro\n```\nContract: CHG-001 v1 (#4)\nMore text",
+])
+def test_h6c_fence_edge_cases_fail_closed(body):
     with pytest.raises(ValueError, match="contract reference missing or malformed"):
         parse_contract_line(body)
 
@@ -978,7 +1021,9 @@ def test_publish_prints_the_summary_to_stdout(case, tmp_path, capsys):
     # I1: the job log must carry the summary too, now that nothing is published to the Checks API.
     client, checks = populated(case)
     assert publish(client, 2, checks, CONFIG, "fail", tmp_path / "summary") == 0
-    assert f"Candidate: `{HEAD}`" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert f"Candidate: `{HEAD}`" in out
+    assert "their honesty is not proven" in out  # T2: the footer names this, pinned by this test.
 
 
 def test_h10_g_examples_unchanged():
@@ -1010,6 +1055,7 @@ def test_h11_docs_name_the_job_check():
         assert "delivery-gate / evaluate" in (ROOT / path).read_text(), path
     design = (ROOT / "gate/GATE_DESIGN.md").read_text()
     assert "Re-run all jobs" in design and "cancelled" in design.lower()
+    assert "candidate-authored" in design  # T2: the design paragraph is pinned by this test.
 
 
 def test_h12_evaluate_job_is_the_verdict(case, tmp_path):
