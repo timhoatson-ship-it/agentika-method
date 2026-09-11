@@ -4,6 +4,7 @@
 > Approved v1 by @timhoatson-ship-it (comment 2026-09-08T10:54:04Z). Body last edited 2026-09-08T10:50:21Z.
 > SHA-256 of the issue body as the gate computes it (CRLF→LF, trailing newlines stripped): 7f874fab50198d2eff49931f8c5ba50219ea7c5ae23d270c9650996b46354fe5
 > If this file and the issue differ, the issue wins. Do not edit the issue body: that makes the contract stale.
+> Superseded on the check name by CHG-001 (issue #4).
 
 ---
 

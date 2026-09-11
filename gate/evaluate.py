@@ -6,6 +6,7 @@ import html
 import json
 import os
 import re
+import unicodedata
 import urllib.request
 from datetime import datetime
 from fnmatch import fnmatchcase
@@ -17,26 +18,31 @@ ID = r"[A-Z]{1,3}\d{1,3}"
 
 
 FENCE = re.compile(r"(?ms)^[ \t]{0,3}(`{3,}|~{3,})[^\n]*\n.*?^[ \t]{0,3}\1[ \t]*$")
+HIDDEN = [(f"<{tag}", re.compile(rf"(?is)<{tag}\b[^>]*>.*?</{tag}>"))
+          for tag in ("details", "script", "style")] + [("<!--", re.compile(r"(?s)<!--.*?-->"))]
+
+
+def _visible(text):
+    # Terminated blocks are removed; an unterminated opener hides to the end, per GitHub.
+    for _, pattern in HIDDEN:
+        text = pattern.sub("", text)
+    starts = [m.start() for opener, _ in HIDDEN
+              for m in [re.search(re.escape(opener), text, re.IGNORECASE)] if m]
+    return text[:min(starts)] if starts else text
 
 
 def parse_contract_line(body):
-    # A contract line must be visible in the rendered PR body. Only fences that start a line
-    # (``` or ~~~, per CommonMark) are stripped as code; a ``` occurring mid-line is not a fence
-    # and stays visible. HTML comments are stripped when terminated; an unterminated `<!--` hides
-    # everything to the end of the body, matching GitHub's own rendering. This guarantees only
-    # that stripping never *hides* a line GitHub would show — it does not by itself guarantee a
-    # stripped line was really hidden, so as a cross-check the raw body and the stripped body
-    # must agree on exactly one `Contract:` line; any other outcome (a decoy inside a hidden or
-    # fenced region, or disagreement from an edge case) is rejected as malformed rather than
-    # guessed at.
+    # A raw candidate is any line that fully matches the format anywhere in the body; more than
+    # one is ambiguous. The single candidate must also survive stripping of fenced code (```/~~~
+    # that open a line) and <!--/<details>/<script>/<style> blocks to be accepted, so a line
+    # GitHub would not render is never the reference. Residual: full Markdown isn't replicated.
     raw = body or ""
-    visible = FENCE.sub("", raw)
-    visible = re.sub(r"(?s)<!--.*?-->", "", visible)
-    if "<!--" in visible:
-        visible = visible[:visible.index("<!--")]
-    raw_lines = [line.strip() for line in raw.splitlines() if line.strip().startswith("Contract:")]
-    lines = [line.strip() for line in visible.splitlines() if line.strip().startswith("Contract:")]
-    match = (REF.fullmatch(lines[0]) if len(lines) == 1 and len(raw_lines) == 1 else None)
+    visible = _visible(FENCE.sub("", raw))
+    raw_lines = [line.strip() for line in raw.splitlines() if REF.fullmatch(line.strip())]
+    lines = [line.strip() for line in visible.splitlines() if REF.fullmatch(line.strip())]
+    if len(raw_lines) > 1:
+        raise ValueError(f"contract reference ambiguous: {len(raw_lines)} candidate lines")
+    match = REF.fullmatch(lines[0]) if len(lines) == 1 and len(raw_lines) == 1 else None
     if not match:
         raise ValueError("contract reference missing or malformed")
     return match[1], match[2], int(match[3])
@@ -170,12 +176,11 @@ def parse_receipts(comments, checks, submitters, head, tree):
                 continue
             stage = value.get("stage", "unknown") if isinstance(value, dict) else "unknown"
             stage = stage if isinstance(stage, str) and stage in STAGES else "unknown"
-            if stage == "checks":  # Checks are accepted only from the workflow artifact.
-                continue
             if edited:
                 # An edited or undated receipt comment cannot be trusted, current head or not:
                 # its content (including `commit`) is never read to decide anything; fail the
-                # declared stage closed, or every stage when the declared stage is unknown.
+                # declared stage closed, or every stage when unknown. "checks" is included here,
+                # not skipped: it is never legitimate from a comment, but must still be reported.
                 if stage != "unknown":
                     errors.setdefault(stage, []).append(
                         f"{stage} receipt comment edited after posting; stage fails closed")
@@ -183,6 +188,8 @@ def parse_receipts(comments, checks, submitters, head, tree):
                 else:
                     fail_closed_all("receipt comment edited after posting and unparseable; "
                                     "stages fail closed")
+                continue
+            if stage == "checks":  # Checks are accepted only from the workflow artifact.
                 continue
             candidates.append((stage, value))
     for stage, value in candidates:
@@ -217,6 +224,13 @@ def baseline_exceptions(comments, owners, ignored):
 
 def names_id(name, acceptance_id):
     return bool(re.search(rf"(?<![a-z0-9]){re.escape(acceptance_id)}(?![a-z0-9])", name, re.IGNORECASE))
+
+
+def normalize_path(path):
+    # NFKC-normalise and lower() the path only (patterns stay lower-case by convention); strip
+    # trailing spaces/dots per segment and drop empty/"." segments, collapsing "//" and "./".
+    segments = (s.rstrip(" .") for s in unicodedata.normalize("NFKC", path).lower().split("/"))
+    return "/".join(s for s in segments if s not in ("", "."))
 
 
 def checks_failures(receipt, ids, exceptions):
@@ -357,11 +371,10 @@ def evaluate(state, checks, config):
                 failures.append(f"verification {key} is not PASS with category observed")
     record("Verify", failures or ([] if receipts["verify"] else ["verify not recorded"]),
            "all mandatory IDs observed PASS (agent-reported in v0)")
-    # Casefold both sides: on a case-insensitive filesystem (e.g. the owner's own machine, where
-    # subagent sessions run) a differently-cased path overwrites the protected file on checkout,
-    # so matching must not depend on the filesystem's case sensitivity either.
+    # normalize_path: a differently-cased, trailing-spaced/dotted or NFKC-equivalent path can
+    # still overwrite the protected file on checkout (e.g. a case-insensitive filesystem).
     paths = sorted({f[key] for f in state["files"] for key in ("filename", "previous_filename")
-                    if key in f and any(fnmatchcase(f[key].casefold(), p.casefold())
+                    if key in f and any(fnmatchcase(normalize_path(f[key]), p)
                                         for p in config["protected_paths"])})
     approved, predates = protected_approval(pr, state["timeline"], state["reviews"], config["owners"])
     record("Protection", ["protected path changed without owner approval: " + ", ".join(paths)
@@ -507,12 +520,8 @@ def publish(client, number, checks, config, mode, summary_path, expected_session
         rules = [("Evidence", False, f"evidence unavailable: {exc}")]
     summary = render_summary(head, rules, identities, ids)
     Path(summary_path).write_text(summary)
+    print(summary)  # The job log carries the summary too; the job's own conclusion is the check.
     passed = all(ok for _, ok, _ in rules)
-    client.request("check-runs", {"name": config["check_name"], "head_sha": head,
-                   "status": "completed", "conclusion": "neutral" if mode == "warn" else
-                   ("success" if passed else "failure"), "output": {
-                       "title": "Completion gate v0", "summary": summary.encode()[:60000].decode(
-                           errors="ignore")}})
     return 0 if mode == "warn" or passed else 1
 
 

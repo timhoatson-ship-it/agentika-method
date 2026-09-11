@@ -12,7 +12,7 @@ Repository seed. Documents, two subagents, two commands and a plugin manifest. T
 
 - **Plugin** (`agentika-method`): ships the `reviewer` and `verifier` subagents and the `/agentika-method:install` and `/agentika-method:check` commands to every repository on a machine, with one place to update. Codex needs nothing extra; it reads `AGENTS.md` natively.
 - **Three files per repository**: `AGENTS.md`, `CLAUDE.md`, `PROJECT.md` — under 150 lines combined.
-- **Gate as a reusable GitHub workflow**: called from each product repository, pinned by version, publishing the required `delivery-gate` check. The candidate branch cannot change it because it does not live there. See `gate/GATE_DESIGN.md`.
+- **Gate as a reusable GitHub workflow**: called from each product repository, pinned by version, its `evaluate` job's own conclusion the required `delivery-gate / evaluate` check. The candidate branch cannot change it because it does not live there. See `gate/GATE_DESIGN.md`.
 
 ## Layout
 

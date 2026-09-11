@@ -1,11 +1,10 @@
 {
   "owners": ["timhoatson-ship-it"],
   "receipt_submitters": ["timhoatson-ship-it"],
-  "protected_paths": [".github/workflows/**", ".github/CODEOWNERS", "gate/**", "AGENTS.md", "CLAUDE.md", "PROJECT.md", ".claude/**", ".claude/agents/**", ".claude-plugin/**", "install/**", "agents/**", "commands/**"],
+  "protected_paths": [".github/workflows/**", ".github/codeowners", "gate/**", "agents.md", "**/agents.md", "claude.md", "**/claude.md", "project.md", "**/project.md", ".claude/**", ".claude-plugin/**", "install/**", "agents/**", "commands/**", ".mcp.json", "pyproject.toml", "requirements-dev.txt"],
   "required_stages": {
     "Low": ["checks", "review", "verify"],
     "Medium": ["checks", "review", "verify"],
     "High": ["checks", "review", "verify", "adversarial"]
-  },
-  "check_name": "delivery-gate"
+  }
 }

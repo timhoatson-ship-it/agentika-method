@@ -30,9 +30,9 @@ G2–G10 and G13 situation and passes G1, G11 and G12, on real pull requests.
 ## Enforced boundaries
 | Boundary | Enforced by |
 |---|---|
-| PRs carrying the caller workflow are evaluated by the Method gate (`delivery-gate`); every PR to `main` once the caller lands on `main` (PR #2) | `.github/workflows/delivery-gate.yml` calling `gate.yml` pinned by SHA |
+| PRs carrying the caller workflow are evaluated by the Method gate (`delivery-gate / evaluate`); every PR to `main` once the caller lands on `main` (PR #2) | `.github/workflows/delivery-gate.yml` calling `gate.yml` pinned by SHA |
 | Changes to the gate, workflows, instruction files, subagent briefs, plugin sources and `.claude/**` need separate owner approval | gate rule 6 (G9) with `gate/gate-config.json` `protected_paths`; `.github/CODEOWNERS` for review routing |
-| `delivery-gate` required on `main`; neutral or skipped never satisfies it | branch protection — the owner's action, not yet configured |
+| `delivery-gate / evaluate` required on `main`; cancelled or skipped never satisfies it | branch protection — the owner's action, not yet configured |
 
 ## Product risk (once per product)
 - High-risk claims: "reviewed and verified" is true for the exact head commit.

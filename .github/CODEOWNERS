@@ -1,3 +1,5 @@
+# No "**" middle-glob here: a nested instruction file (e.g. tests/CLAUDE.md) is still a
+# protected path for the gate (see gate/gate-config.json), just not routed for review below.
 /.github/ @timhoatson-ship-it
 /gate/ @timhoatson-ship-it
 /AGENTS.md @timhoatson-ship-it
@@ -10,3 +12,6 @@
 /agents/ @timhoatson-ship-it
 /commands/ @timhoatson-ship-it
 /.github/CODEOWNERS @timhoatson-ship-it
+/.mcp.json @timhoatson-ship-it
+/pyproject.toml @timhoatson-ship-it
+/requirements-dev.txt @timhoatson-ship-it

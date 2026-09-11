@@ -33,14 +33,12 @@ HEAD = "a" * 40
 
 
 class StubGitHub:
-    """The REST/GraphQL boundary uses only fixture data; publications are retained by head."""
+    """The REST/GraphQL boundary uses only fixture data; every request path is logged by name."""
     def __init__(self, state):
-        self.state, self.published = state, {}
+        self.state, self.requested = state, []
 
     def request(self, path, data=None):
-        if path == "check-runs":
-            self.published[data["head_sha"]] = copy.deepcopy(data)
-            return data
+        self.requested.append(path)
         return {"pulls/2": self.state["pr"], "issues/1": self.state["issue"],
                 f"git/commits/{self.state['pr']['head']['sha']}": {
                     "tree": {"sha": self.state["tree"]}}}[path]
@@ -137,6 +135,17 @@ def test_g4_skipped_dedicated_case_fails_even_if_another_dedicated_case_passed(c
     assert "G4 ← test_g4_skip, test_g4_extra (skipped)" in summary
 
 
+def test_g4_skip_excused_by_exception_shows_skipped_in_summary(case, tmp_path):
+    # H9: skip + matching owner exception passes with the exception named and "(skipped)" shown.
+    case[0]["comments"].append(comment("Baseline exception: G4 — known flaky environment"))
+    outcome(case, 3, "skipped")
+    client, checks = populated(case)
+    assert publish(client, 2, checks, CONFIG, "fail", tmp_path / "summary") == 0
+    summary = (tmp_path / "summary").read_text()
+    assert "checks satisfied with baseline exception for G4 (observed)" in summary
+    assert "G4 ← test_g4_skip (skipped)" in summary
+
+
 def test_combined_case_alone_satisfies_no_mandatory_id():
     # One testcase naming every mandatory ID is evidence for none of them: each ID needs a case
     # whose name matches it and no other mandatory ID (see S2).
@@ -222,6 +231,17 @@ def test_g9_protected_paths_need_owner(case, path):
     assert not results(case)["Protection"][0]
 
 
+@pytest.mark.parametrize("path", ["doctrine/CLAUDE.md", "tests/CLAUDE.md", ".mcp.json", "pyproject.toml",
+                         "requirements-dev.txt", "AGENTS.md ", "AGENTS.md.", "İnstall/AGENTS.md"])
+def test_g9_new_protected_paths_need_owner(case, path):
+    # H4: paths missed in CHG-000, plus Unicode/trailing-character edge cases; patterns stay
+    # lower-case by convention (only the candidate path side is normalised).
+    assert all(p == p.lower() for p in CONFIG["protected_paths"])
+    case[0]["files"] = [{"filename": path}]
+    assert results(case)["Protection"] == (
+        False, f"protected path changed without owner approval: {path}")
+
+
 @pytest.mark.parametrize("stage", ["checks", "review", "verify", "adversarial"])
 def test_g10_provider_unavailable(case, stage):
     case[1][stage]["status"] = "unavailable"
@@ -229,12 +249,13 @@ def test_g10_provider_unavailable(case, stage):
         False, f"{stage} provider unavailable; absence is not a pass")
 
 
-def test_g11_repair_only_publishes_on_new_head(case, tmp_path):
+def test_g11_second_evaluation_publishes_nothing_for_the_old_head(case, tmp_path):
     old = copy.deepcopy(case)
     del old[1]["review"]
     client, checks = populated(old)
     assert publish(client, 2, checks, CONFIG, "fail", tmp_path / "old.md") == 1
-    old_check = copy.deepcopy(client.published[HEAD])
+    old_summary = (tmp_path / "old.md").read_text()
+    assert f"Candidate: `{HEAD}`" in old_summary
     new_head = "c" * 40
     case[0]["pr"]["head"]["sha"] = new_head
     for receipt in case[1].values():
@@ -242,12 +263,12 @@ def test_g11_repair_only_publishes_on_new_head(case, tmp_path):
     new_client, new_checks = populated(case)
     client.state = new_client.state
     assert publish(client, 2, new_checks, CONFIG, "fail", tmp_path / "new.md") == 0
-    assert client.published[HEAD] == old_check
-    assert client.published[new_head]["conclusion"] == "success"
-    assert client.published[new_head]["name"] == "delivery-gate"
-    summary = client.published[new_head]["output"]["summary"]
+    new_summary = (tmp_path / "new.md").read_text()
+    assert f"Candidate: `{new_head}`" in new_summary
+    assert HEAD not in new_summary  # Nothing from the old head's evaluation leaks into this one.
     for i, c in enumerate(new_checks["tests"]["cases"], 1):
-        assert f"G{i} ← {c['name']}" in summary
+        assert f"G{i} ← {c['name']}" in new_summary
+    assert "check-runs" not in client.requested  # No check run is ever created by the gate (H1).
 
 
 def test_g12_exception_excuses_only_named_id_and_is_visible(case):
@@ -278,9 +299,27 @@ def test_g13_required_example_not_verified(case, result, category):
     assert results(case)["Verify"] == (False, "verification G13 is not PASS with category observed")
 
 
-@pytest.mark.parametrize("body", ["", "Contract: CHG-000 v1 (#1) extra", "Contract: CHG-000 v1 #1",
-                                 "Contract: CHG-000 v1 (#1)\nContract: CHG-000 v1 (#1)"])
-def test_contract_line_rejects_ambiguous_references(body):
+@pytest.mark.parametrize("body,message", [
+    ("", "contract reference missing or malformed"),
+    ("Contract: CHG-000 v1 (#1) extra", "contract reference missing or malformed"),
+    ("Contract: CHG-000 v1 #1", "contract reference missing or malformed"),
+    ("Contract: CHG-000 v1 (#1)\nContract: CHG-000 v1 (#1)",  # H7: two well-formed candidates.
+     "contract reference ambiguous: 2 candidate lines")])
+def test_contract_line_rejects_malformed_or_ambiguous_references(body, message):
+    with pytest.raises(ValueError, match=message):
+        parse_contract_line(body)
+
+
+def test_contract_line_not_confused_by_a_format_example_in_a_fence():
+    # H5: a fenced format example doesn't fully match the pattern, so isn't a second candidate.
+    body = "Contract: CHG-001 v1 (#4)\n```\nContract: CHG-<n> v<version> (#<issue>)\n```"
+    assert parse_contract_line(body) == ("CHG-001", "1", 4)
+
+
+@pytest.mark.parametrize("tag", ["details", "script", "style"])
+def test_contract_line_hidden_in_details_script_or_style_is_invisible(tag):
+    # H6: these hide their contents from GitHub's rendering, like a fence or an HTML comment.
+    body = f"Intro\n<{tag}>\nContract: CHG-000 v1 (#1)\n</{tag}>\nMore text"
     with pytest.raises(ValueError, match="contract reference missing or malformed"):
         parse_contract_line(body)
 
@@ -324,20 +363,21 @@ def test_contract_line_visible_in_multiline_inline_span_is_not_stripped_as_a_fen
 def test_contract_line_span_plus_unterminated_comment_fails_closed():
     # Combines both defects: a visible line sits inside a non-fence ``` span (wrongly stripped
     # by the old code) while a decoy line sits inside an unterminated comment (wrongly left
-    # visible by the old code); the old code resolved this to accepting the hidden decoy. The
-    # fixed parser must reject rather than pick either line.
+    # visible by the old code). Both are well-formed raw candidates (H7), so the fixed parser
+    # fails closed as ambiguous rather than picking either line.
     body = ("See ```context\nContract: CHG-000 v1 (#1)\nmore``` text\n"
            "<!--\nContract: CHG-111 v2 (#2)\nMore text")
-    with pytest.raises(ValueError, match="contract reference missing or malformed"):
+    with pytest.raises(ValueError, match="contract reference ambiguous: 2 candidate lines"):
         parse_contract_line(body)
 
 
 def test_contract_line_rejects_decoys_in_comment_and_fence():
-    # A visible line accompanied by hidden decoys (in a terminated comment and a real fence) is
-    # now malformed and fails closed, rather than being accepted by ignoring the decoys.
+    # A visible line accompanied by a well-formed decoy inside a real fence (H7) is ambiguous and
+    # fails closed, rather than being accepted by ignoring the decoy. The single-line HTML
+    # comment decoy never counts: its whole line does not fully match the reference pattern.
     body = ("<!-- Contract: CHG-999 v9 (#9) -->\nContract: CHG-000 v1 (#1)\n"
            "```\nContract: CHG-888 v8 (#8)\n```")
-    with pytest.raises(ValueError, match="contract reference missing or malformed"):
+    with pytest.raises(ValueError, match="contract reference ambiguous: 2 candidate lines"):
         parse_contract_line(body)
 
 
@@ -369,7 +409,13 @@ def test_owner_controlled_workflow_and_codeowners():
     assert "artifact_id: ${{ steps.upload.outputs.artifact-id }}" in workflow
     assert "artifact-ids: ${{ needs.checks.outputs.artifact_id }}" in workflow
     assert "if: needs.checks.outputs.artifact_id != ''" in workflow and "merge-multiple: true" in workflow
+    assert "checks: write" not in workflow  # H3: neither job in the reusable workflow needs it.
+    evaluate_perms = re.search(r"(?m)^  evaluate:\n(?:.*\n)*?    permissions:\n((?:      [^\n]+\n)+)",
+                               workflow)
+    assert evaluate_perms and {line.split(":")[0].strip() for line in evaluate_perms[1].splitlines()} == {
+        "contents", "pull-requests", "issues"}
     caller = (ROOT / ".github/workflows/delivery-gate.yml").read_text()
+    assert "checks: write" not in caller  # H3: nor does the caller's permissions block.
     for event, required in (("pull_request", {"edited"}), ("issue_comment", {"edited", "deleted"}),
                             ("pull_request_review", {"dismissed"})):
         types = re.search(rf"(?m)^  {event}:\n    types: \[([^\]\n]+)\]$", caller)
@@ -377,10 +423,13 @@ def test_owner_controlled_workflow_and_codeowners():
     assert re.search(r"(?m)^    concurrency:\n(?:      [^\n]+\n)*      cancel-in-progress: true$", caller)
     assert re.search(rf"(?m)^    uses: {OWNER}/agentika-method/\.github/workflows/gate\.yml@[0-9a-f]{{40}}$", caller)
     owners = (ROOT / ".github/CODEOWNERS").read_text().splitlines()
-    assert owners == [f"/{path} @{OWNER}" for path in (".github/", "gate/", "AGENTS.md", "CLAUDE.md",
+    assert any(line.startswith("#") and "**" in line for line in owners)  # I2: the middle-glob note.
+    owner_rules = [line for line in owners if line.startswith("/")]
+    assert owner_rules == [f"/{path} @{OWNER}" for path in (".github/", "gate/", "AGENTS.md", "CLAUDE.md",
                                                      "PROJECT.md", ".claude/", ".claude/agents/",
                                                      ".claude-plugin/", "install/", "agents/",
-                                                     "commands/", ".github/CODEOWNERS")]
+                                                     "commands/", ".github/CODEOWNERS", ".mcp.json",
+                                                     "pyproject.toml", "requirements-dev.txt")]
 
 
 def test_protected_instruction_sources_match_shipped_copies():
@@ -474,11 +523,10 @@ def test_g9_protected_path_matching_is_case_insensitive(case, path):
     assert not results(case)["Protection"][0]
 
 
-@pytest.mark.parametrize("mode,conclusion,exit_status", [("fail", "failure", 1), ("warn", "neutral", 0)])
-def test_missing_artifact_fails_and_warn_is_neutral(case, tmp_path, mode, conclusion, exit_status):
+@pytest.mark.parametrize("mode,exit_status", [("fail", 1), ("warn", 0)])
+def test_missing_artifact_fails_and_warn_is_neutral(case, tmp_path, mode, exit_status):
     client, _ = populated(case)
     assert publish(client, 2, None, CONFIG, mode, tmp_path / "summary") == exit_status
-    assert client.published[HEAD]["conclusion"] == conclusion
     assert "checks not recorded" in (tmp_path / "summary").read_text()
 
 
@@ -614,9 +662,9 @@ def test_pr_race_fails_on_current_head(case, tmp_path, field):
     client.list = racing_list
     assert publish(client, 2, checks, CONFIG, "fail", tmp_path / "summary") == 1
     current = "c" * 40 if field == "head" else HEAD
-    assert list(client.published) == [current]
-    assert client.published[current]["conclusion"] == "failure"
-    assert "PR changed during evaluation; rerun" in (tmp_path / "summary").read_text()
+    summary = (tmp_path / "summary").read_text()
+    assert f"Candidate: `{current}`" in summary
+    assert "PR changed during evaluation; rerun" in summary
 
 
 def test_pr_race_ignores_reaction_only_comment_change(case, tmp_path):
@@ -633,7 +681,7 @@ def test_pr_race_ignores_reaction_only_comment_change(case, tmp_path):
         return listed(path)
     client.list = racing_list
     assert publish(client, 2, checks, CONFIG, "fail", tmp_path / "summary") == 0
-    assert client.published[HEAD]["conclusion"] == "success"
+    assert f"Candidate: `{HEAD}`" in (tmp_path / "summary").read_text()
 
 
 def test_pr_race_still_fails_on_comment_body_change(case, tmp_path):
@@ -720,6 +768,17 @@ def test_edited_comment_with_broken_json_fails_all_stages_closed(case, tmp_path)
     assert publish(client, 2, checks, CONFIG, "fail", tmp_path / "summary") == 1
 
 
+def test_edited_receipt_declaring_checks_stage_is_not_dropped_silently(case):
+    # H8: an edited comment claiming stage: checks fails closed and is reported, not dropped.
+    client, checks = populated(case)
+    edited = comment("```receipt\n" + json.dumps({**case[1]["checks"], "stage": "checks"}) + "\n```")
+    edited["updated_at"] = "2026-09-08T13:00:00Z"  # Edited after posting.
+    client.state["comments"].append(edited)
+    rules = {r: (ok, reason) for r, ok, reason in evaluate(load_state(client, 2), checks, CONFIG)}
+    assert rules["Stages"] == (
+        False, "checks: checks receipt comment edited after posting; stage fails closed")
+
+
 @pytest.mark.parametrize("push", ["committed", "head_ref_force_pushed"])
 @pytest.mark.parametrize("events,approved", [("LP", False), ("PL", True), ("LPUL", True)])
 def test_g9_label_must_follow_current_head(case, push, events, approved):
@@ -779,7 +838,8 @@ def test_cli_events_resolve_current_pr_head(case, tmp_path, monkeypatch, event):
     assert json.loads((tmp_path / "contract").read_text()) == checks["contract"]
     assert (tmp_path / "output").read_text() == f"head={HEAD}\n"
     monkeypatch.setattr("sys.argv", ["evaluate.py", "--checks", str(checks_path)])
-    assert main() == 0 and client.published[HEAD]["conclusion"] == "success"
+    assert main() == 0
+    assert f"Candidate: `{HEAD}`" in (tmp_path / "summary").read_text()
 
 
 def test_non_regular_junit_is_rejected(tmp_path):
@@ -794,19 +854,19 @@ def test_previous_workflow_attempt_cannot_supply_current_checks(case, tmp_path):
     client, checks = populated(case)
     assert publish(client, 2, checks, CONFIG, "fail", tmp_path / "summary",
                    expected_session="github:123:2:checks") == 1
-    assert "not from this workflow attempt" in client.published[HEAD]["output"]["summary"]
+    assert "not from this workflow attempt" in (tmp_path / "summary").read_text()
 
 
 def test_unavailable_api_and_truncated_file_list_fail_closed(case, tmp_path):
     client, checks = populated(case)
     client.state["pr"]["changed_files"] = 2
     assert publish(client, 2, checks, CONFIG, "fail", tmp_path / "summary") == 1
-    assert "PR files incomplete" in client.published[HEAD]["output"]["summary"]
+    assert "PR files incomplete" in (tmp_path / "summary").read_text()
     def unavailable(_):
         raise OSError("API unavailable")
     client.body_edits = unavailable
     assert publish(client, 2, checks, CONFIG, "fail", tmp_path / "summary") == 1
-    assert "API unavailable" in client.published[HEAD]["output"]["summary"]
+    assert "API unavailable" in (tmp_path / "summary").read_text()
 
 
 @pytest.mark.parametrize("checks", [[], ["not a receipt"], "invalid", {}])
@@ -814,4 +874,11 @@ def test_malformed_artifact_is_named_in_failure(case, tmp_path, checks):
     client, _ = populated(case)
     assert publish(client, 2, checks, CONFIG, "fail", tmp_path / "summary",
                    expected_session="github:123:2:checks") == 1
-    assert "receipt parse error" in client.published[HEAD]["output"]["summary"]
+    assert "receipt parse error" in (tmp_path / "summary").read_text()
+
+
+def test_publish_prints_the_summary_to_stdout(case, tmp_path, capsys):
+    # I1: the job log must carry the summary too, now that nothing is published to the Checks API.
+    client, checks = populated(case)
+    assert publish(client, 2, checks, CONFIG, "fail", tmp_path / "summary") == 0
+    assert f"Candidate: `{HEAD}`" in capsys.readouterr().out
