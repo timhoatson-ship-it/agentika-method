@@ -14,4 +14,4 @@ This section maps the working agreement to the tools in this repository. It adds
 - Do not enable the Codex plugin's stop-review gate. Use explicit, bounded reviews.
 - Report with the owner report template. Keep Observed, Judged and Not verified separate. If this repository does not call the Method gate, say that results are agent-reported.
 
-Subagents share this checkout and this session's permissions: fresh context and separate judgement, not enforcement. Technical readiness is decided by the `delivery-gate` check where it is configured, not by this session.
+Subagents share this checkout and this session's permissions: fresh context and separate judgement, not enforcement. Technical readiness is decided by the `delivery-gate / evaluate` check where it is configured, not by this session.

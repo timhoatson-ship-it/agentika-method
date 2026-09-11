@@ -15,3 +15,11 @@
 /.mcp.json @timhoatson-ship-it
 /pyproject.toml @timhoatson-ship-it
 /requirements-dev.txt @timhoatson-ship-it
+/templates/ @timhoatson-ship-it
+/.ruff.toml @timhoatson-ship-it
+/ruff.toml @timhoatson-ship-it
+/pytest.ini @timhoatson-ship-it
+/setup.cfg @timhoatson-ship-it
+/tox.ini @timhoatson-ship-it
+/conftest.py @timhoatson-ship-it
+/CLAUDE.local.md @timhoatson-ship-it

@@ -18,17 +18,30 @@ ID = r"[A-Z]{1,3}\d{1,3}"
 
 
 FENCE = re.compile(r"(?ms)^[ \t]{0,3}(`{3,}|~{3,})[^\n]*\n.*?^[ \t]{0,3}\1[ \t]*$")
-HIDDEN = [(f"<{tag}", re.compile(rf"(?is)<{tag}\b[^>]*>.*?</{tag}>"))
-          for tag in ("details", "script", "style")] + [("<!--", re.compile(r"(?s)<!--.*?-->"))]
+COMMENT = re.compile(r"(?s)<!--.*?-->")
+HIDDEN_TAGS = ("details", "script", "style")
+TAG_EVENT = re.compile(r"(?i)<(?:(details|script|style)\b[^>]*|/(details|script|style)\s*)>")
 
 
 def _visible(text):
-    # Terminated blocks are removed; an unterminated opener hides to the end, per GitHub.
-    for _, pattern in HIDDEN:
-        text = pattern.sub("", text)
-    starts = [m.start() for opener, _ in HIDDEN
-              for m in [re.search(re.escape(opener), text, re.IGNORECASE)] if m]
-    return text[:min(starts)] if starts else text
+    # HTML comments strip first (terminated blocks removed; an unterminated `<!--` hides to end,
+    # per GitHub). Then a per-line, per-tag depth count hides every line inside an unclosed
+    # <details>/<script>/<style> block: a line is hidden when a tag's depth is already > 0
+    # before that line's own opener/closer tokens are counted (an unterminated opener then hides
+    # to the end). This defeats a decoy closer sitting inside a (now-removed) comment or a nested
+    # block of the same tag, which the old non-greedy regex strip treated as the real terminator.
+    text = COMMENT.sub("", text)
+    start = re.search("<!--", text)
+    text = text[:start.start()] if start else text
+    depth = dict.fromkeys(HIDDEN_TAGS, 0)
+    lines = []
+    for line in text.splitlines():
+        if not any(depth.values()):
+            lines.append(line)
+        for opener, closer in TAG_EVENT.findall(line):
+            tag = (opener or closer).lower()
+            depth[tag] += 1 if opener else -1 if depth[tag] else 0
+    return "\n".join(lines)
 
 
 def parse_contract_line(body):
@@ -228,8 +241,8 @@ def names_id(name, acceptance_id):
 
 def normalize_path(path):
     # NFKC-normalise and lower() the path only (patterns stay lower-case by convention); strip
-    # trailing spaces/dots per segment and drop empty/"." segments, collapsing "//" and "./".
-    segments = (s.rstrip(" .") for s in unicodedata.normalize("NFKC", path).lower().split("/"))
+    # trailing spaces/tabs/dots per segment and drop empty/"." segments, collapsing "//" and "./".
+    segments = (s.rstrip(" \t.") for s in unicodedata.normalize("NFKC", path).lower().split("/"))
     return "/".join(s for s in segments if s not in ("", "."))
 
 

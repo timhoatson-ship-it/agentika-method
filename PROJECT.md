@@ -6,7 +6,7 @@
 The Agentika Method repository: the working agreement (`install/`), the `reviewer` and
 `verifier` subagents, two commands, the templates, the ledger, the doctrine, and the
 completion gate (`gate/`). It is also the gate's first target: pull requests here are
-gated by `delivery-gate` once CHG-000 lands. "Working" means the gate blocks every
+gated by `delivery-gate / evaluate` once CHG-000 lands. "Working" means the gate blocks every
 G2–G10 and G13 situation and passes G1, G11 and G12, on real pull requests.
 
 ## Setup
@@ -32,13 +32,13 @@ G2–G10 and G13 situation and passes G1, G11 and G12, on real pull requests.
 |---|---|
 | PRs carrying the caller workflow are evaluated by the Method gate (`delivery-gate / evaluate`); every PR to `main` once the caller lands on `main` (PR #2) | `.github/workflows/delivery-gate.yml` calling `gate.yml` pinned by SHA |
 | Changes to the gate, workflows, instruction files, subagent briefs, plugin sources and `.claude/**` need separate owner approval | gate rule 6 (G9) with `gate/gate-config.json` `protected_paths`; `.github/CODEOWNERS` for review routing |
-| `delivery-gate / evaluate` required on `main`; cancelled or skipped never satisfies it | branch protection — the owner's action, not yet configured |
+| `delivery-gate / evaluate` required on `main`; cancelled never satisfies it; a skipped evaluate is prevented by the shipped caller's `if: always()` (A4) | branch protection — the owner's action, not yet configured |
 
 ## Product risk (once per product)
 - High-risk claims: "reviewed and verified" is true for the exact head commit.
 - Data boundaries: n/a (no product data).
 - Permission boundaries: only the owner's authenticated GitHub account approves contracts.
-- External side effects: publishes a check on GitHub; nothing else leaves the system.
+- External side effects: none; the gate's verdict is its own job's conclusion.
 
 ## Known limitations and pre-existing failures
-- Review, verify and adversarial receipts are agent-reported PR comments in v0; only the checks receipt is runner-produced. Comment-triggered re-evaluation works only once the caller workflow is on `main`.
+- Review, verify and adversarial receipts are agent-reported PR comments in v0; only the checks receipt is runner-produced. After posting receipts, refresh the check with a PR edit, the `gate-change-approved` label, a review event, or "Re-run all jobs"; posting a PR comment does not trigger a new run.

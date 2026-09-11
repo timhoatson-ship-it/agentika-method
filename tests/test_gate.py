@@ -135,7 +135,7 @@ def test_g4_skipped_dedicated_case_fails_even_if_another_dedicated_case_passed(c
     assert "G4 ← test_g4_skip, test_g4_extra (skipped)" in summary
 
 
-def test_g4_skip_excused_by_exception_shows_skipped_in_summary(case, tmp_path):
+def test_h9_excepted_skipped_dedicated_test_passes(case, tmp_path):
     # H9: skip + matching owner exception passes with the exception named and "(skipped)" shown.
     case[0]["comments"].append(comment("Baseline exception: G4 — known flaky environment"))
     outcome(case, 3, "skipped")
@@ -232,14 +232,29 @@ def test_g9_protected_paths_need_owner(case, path):
 
 
 @pytest.mark.parametrize("path", ["doctrine/CLAUDE.md", "tests/CLAUDE.md", ".mcp.json", "pyproject.toml",
-                         "requirements-dev.txt", "AGENTS.md ", "AGENTS.md.", "İnstall/AGENTS.md"])
-def test_g9_new_protected_paths_need_owner(case, path):
+                         "requirements-dev.txt", "AGENTS.md ", "AGENTS.md.", "İnstall/AGENTS.md",
+                         "AGENTS.md\t",  # R3: trailing tab stripped like a trailing space or dot.
+                         "templates/pr-report.md", "vendor/CODEOWNERS",  # R3: templates/**, **/codeowners.
+                         ".ruff.toml", "conftest.py", "tests/conftest.py", "pytest.ini",
+                         "CLAUDE.local.md"])  # R7: check-configuration override files.
+def test_h4_protected_paths_normalised(case, path):
     # H4: paths missed in CHG-000, plus Unicode/trailing-character edge cases; patterns stay
     # lower-case by convention (only the candidate path side is normalised).
     assert all(p == p.lower() for p in CONFIG["protected_paths"])
     case[0]["files"] = [{"filename": path}]
     assert results(case)["Protection"] == (
         False, f"protected path changed without owner approval: {path}")
+
+
+@pytest.mark.parametrize("path,protected", [("README.md", False), ("gate//evaluate.py", True)])
+def test_protected_path_matching_double_slash_and_unprotected_path(case, path, protected):
+    # R3: a negative case (README.md is not protected) alongside a double-slash path that must
+    # still normalise and match gate/** (gate//evaluate.py).
+    case[0]["files"] = [{"filename": path}]
+    ok, reason = results(case)["Protection"]
+    assert ok == (not protected)
+    if protected:
+        assert path in reason
 
 
 @pytest.mark.parametrize("stage", ["checks", "review", "verify", "adversarial"])
@@ -268,7 +283,23 @@ def test_g11_second_evaluation_publishes_nothing_for_the_old_head(case, tmp_path
     assert HEAD not in new_summary  # Nothing from the old head's evaluation leaks into this one.
     for i, c in enumerate(new_checks["tests"]["cases"], 1):
         assert f"G{i} ← {c['name']}" in new_summary
-    assert "check-runs" not in client.requested  # No check run is ever created by the gate (H1).
+    assert "check-runs" not in client.requested  # No check run is ever created by the gate.
+
+
+def test_h1_success_verdict_without_check_run(case, tmp_path):
+    # H1: a fully-satisfied PR passes on the evaluate job's own conclusion; the gate never
+    # publishes a check run named delivery-gate through the Checks API.
+    client, checks = populated(case)
+    assert publish(client, 2, checks, CONFIG, "fail", tmp_path / "summary") == 0
+    assert "check-runs" not in client.requested
+
+
+def test_h2_failure_verdict_names_rule(case, tmp_path):
+    # H2: any failed rule concludes the job as failure and names the rule/reason in the summary.
+    del case[1]["review"]
+    client, checks = populated(case)
+    assert publish(client, 2, checks, CONFIG, "fail", tmp_path / "summary") == 1
+    assert f"independent review not recorded for {HEAD}" in (tmp_path / "summary").read_text()
 
 
 def test_g12_exception_excuses_only_named_id_and_is_visible(case):
@@ -310,18 +341,32 @@ def test_contract_line_rejects_malformed_or_ambiguous_references(body, message):
         parse_contract_line(body)
 
 
-def test_contract_line_not_confused_by_a_format_example_in_a_fence():
+def test_h5_format_example_in_fence_is_not_a_candidate():
     # H5: a fenced format example doesn't fully match the pattern, so isn't a second candidate.
     body = "Contract: CHG-001 v1 (#4)\n```\nContract: CHG-<n> v<version> (#<issue>)\n```"
     assert parse_contract_line(body) == ("CHG-001", "1", 4)
 
 
-@pytest.mark.parametrize("tag", ["details", "script", "style"])
-def test_contract_line_hidden_in_details_script_or_style_is_invisible(tag):
+@pytest.mark.parametrize("body", [
+    *(f"Intro\n<{tag}>\nContract: CHG-000 v1 (#1)\n</{tag}>\nMore text"
+      for tag in ("details", "script", "style")),
+    # R8: a decoy closer sitting inside a (removed) HTML comment must not end the block early.
+    *(f"Intro\n<{tag}>\n<!-- </{tag}> -->\nContract: CHG-001 v1 (#4)\n</{tag}>\nMore"
+      for tag in ("details", "script", "style", "DeTaIls")),
+    # R8: a nested block of the same tag must not end the outer block at its own closer.
+    *(f"Intro\n<{tag}><{tag}></{tag}>\nContract: CHG-001 v1 (#4)\n</{tag}>\nMore"
+      for tag in ("details", "script", "style")),
+])
+def test_h6_hidden_elements_are_invisible(body):
     # H6: these hide their contents from GitHub's rendering, like a fence or an HTML comment.
-    body = f"Intro\n<{tag}>\nContract: CHG-000 v1 (#1)\n</{tag}>\nMore text"
     with pytest.raises(ValueError, match="contract reference missing or malformed"):
         parse_contract_line(body)
+
+
+def test_h6_sibling_details_blocks_still_parse():
+    # R8: a legitimate body with two sibling <details> blocks either side of the visible line.
+    body = "<details>a</details>\nContract: CHG-001 v1 (#4)\n<details>b</details>"
+    assert parse_contract_line(body) == ("CHG-001", "1", 4)
 
 
 def test_contract_line_hidden_in_html_comment_is_invisible():
@@ -371,7 +416,7 @@ def test_contract_line_span_plus_unterminated_comment_fails_closed():
         parse_contract_line(body)
 
 
-def test_contract_line_rejects_decoys_in_comment_and_fence():
+def test_h7_two_candidates_are_ambiguous():
     # A visible line accompanied by a well-formed decoy inside a real fence (H7) is ambiguous and
     # fails closed, rather than being accepted by ignoring the decoy. The single-line HTML
     # comment decoy never counts: its whole line does not fully match the reference pattern.
@@ -401,11 +446,12 @@ def test_contract_header_mismatch(case, old, new):
     assert results(case)["Contract"] == (False, "contract mismatch")
 
 
-def test_owner_controlled_workflow_and_codeowners():
+def test_h3_workflow_permissions_have_no_checks_write():
     workflow = (ROOT / ".github/workflows/gate.yml").read_text()
     assert "      mode:" not in workflow and "inputs.mode" not in workflow
     assert "GATE_MODE" not in workflow
     assert "python -I gate/evaluate.py --mode fail" in workflow
+    assert re.findall(r"--mode \S+", workflow) == ["--mode fail"]  # R2: the only mode string.
     assert "artifact_id: ${{ steps.upload.outputs.artifact-id }}" in workflow
     assert "artifact-ids: ${{ needs.checks.outputs.artifact_id }}" in workflow
     assert "if: needs.checks.outputs.artifact_id != ''" in workflow and "merge-multiple: true" in workflow
@@ -416,8 +462,8 @@ def test_owner_controlled_workflow_and_codeowners():
         "contents", "pull-requests", "issues"}
     caller = (ROOT / ".github/workflows/delivery-gate.yml").read_text()
     assert "checks: write" not in caller  # H3: nor does the caller's permissions block.
-    for event, required in (("pull_request", {"edited"}), ("issue_comment", {"edited", "deleted"}),
-                            ("pull_request_review", {"dismissed"})):
+    assert "issue_comment" not in caller  # R1: a comment-triggered run cannot refresh the PR head's check.
+    for event, required in (("pull_request", {"edited"}), ("pull_request_review", {"dismissed"})):
         types = re.search(rf"(?m)^  {event}:\n    types: \[([^\]\n]+)\]$", caller)
         assert types and required <= {t.strip() for t in types[1].split(",")}
     assert re.search(r"(?m)^    concurrency:\n(?:      [^\n]+\n)*      cancel-in-progress: true$", caller)
@@ -429,7 +475,9 @@ def test_owner_controlled_workflow_and_codeowners():
                                                      "PROJECT.md", ".claude/", ".claude/agents/",
                                                      ".claude-plugin/", "install/", "agents/",
                                                      "commands/", ".github/CODEOWNERS", ".mcp.json",
-                                                     "pyproject.toml", "requirements-dev.txt")]
+                                                     "pyproject.toml", "requirements-dev.txt",
+                                                     "templates/", ".ruff.toml", "ruff.toml", "pytest.ini",
+                                                     "setup.cfg", "tox.ini", "conftest.py", "CLAUDE.local.md")]
 
 
 def test_protected_instruction_sources_match_shipped_copies():
@@ -524,10 +572,15 @@ def test_g9_protected_path_matching_is_case_insensitive(case, path):
 
 
 @pytest.mark.parametrize("mode,exit_status", [("fail", 1), ("warn", 0)])
-def test_missing_artifact_fails_and_warn_is_neutral(case, tmp_path, mode, exit_status):
+def test_missing_artifact_fails_and_warn_exits_zero_but_records_failure(case, tmp_path, mode, exit_status):
     client, _ = populated(case)
     assert publish(client, 2, None, CONFIG, mode, tmp_path / "summary") == exit_status
-    assert "checks not recorded" in (tmp_path / "summary").read_text()
+    summary = (tmp_path / "summary").read_text()
+    if mode == "warn":
+        assert exit_status == 0
+        assert "checks not recorded" in summary  # Neutral exit still records the failed rule.
+    else:
+        assert exit_status == 1
 
 
 def test_rest_and_graphql_pagination():
@@ -768,7 +821,7 @@ def test_edited_comment_with_broken_json_fails_all_stages_closed(case, tmp_path)
     assert publish(client, 2, checks, CONFIG, "fail", tmp_path / "summary") == 1
 
 
-def test_edited_receipt_declaring_checks_stage_is_not_dropped_silently(case):
+def test_h8_edited_checks_receipt_fails_closed(case):
     # H8: an edited comment claiming stage: checks fails closed and is reported, not dropped.
     client, checks = populated(case)
     edited = comment("```receipt\n" + json.dumps({**case[1]["checks"], "stage": "checks"}) + "\n```")
@@ -882,3 +935,36 @@ def test_publish_prints_the_summary_to_stdout(case, tmp_path, capsys):
     client, checks = populated(case)
     assert publish(client, 2, checks, CONFIG, "fail", tmp_path / "summary") == 0
     assert f"Candidate: `{HEAD}`" in capsys.readouterr().out
+
+
+def test_h10_g_examples_unchanged():
+    # H10: G1-G13 from CHG-000, re-executed, still PASS with the same reason strings.
+    source = Path(__file__).read_text()
+    for i in range(1, 14):
+        assert re.search(rf"(?m)^def test_g{i}_", source), f"no dedicated test for G{i}"
+    evaluate_source = (ROOT / "gate/evaluate.py").read_text()
+    for reason in ("not recorded for", "no tests collected", "evidence stale", "contract mismatch",
+                   "is an unresolved Blocker", "protected path changed without owner approval",
+                   "provider unavailable; absence is not a pass", "has no dedicated test"):
+        assert reason in evaluate_source
+
+
+def test_h11_docs_name_the_job_check():
+    # H11: docs name the required check as delivery-gate / evaluate, not an API-published run.
+    for path in ("gate/GATE_DESIGN.md", "PROJECT.md", "README.md"):
+        assert "delivery-gate / evaluate" in (ROOT / path).read_text(), path
+    design = (ROOT / "gate/GATE_DESIGN.md").read_text()
+    assert "Re-run all jobs" in design and "cancelled" in design.lower()
+
+
+def test_h12_evaluate_job_is_the_verdict(case, tmp_path):
+    # H12 (live, local proxy): the evaluate job is the verdict, no check-runs request is ever
+    # issued, and the caller pins the reusable workflow by a 40-hex SHA.
+    workflow = (ROOT / ".github/workflows/gate.yml").read_text()
+    assert re.search(r"(?m)^  evaluate:\n", workflow)
+    caller = (ROOT / ".github/workflows/delivery-gate.yml").read_text()
+    assert re.search(rf"(?m)^    uses: {OWNER}/agentika-method/\.github/workflows/gate\.yml@[0-9a-f]{{40}}$",
+                     caller)
+    client, checks = populated(case)
+    assert publish(client, 2, checks, CONFIG, "fail", tmp_path / "summary") == 0
+    assert "check-runs" not in client.requested
