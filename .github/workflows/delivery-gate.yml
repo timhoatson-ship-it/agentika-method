@@ -15,7 +15,7 @@ jobs:
     concurrency:
       group: delivery-gate-${{ github.event.pull_request.number }}
       cancel-in-progress: false
-    uses: timhoatson-ship-it/agentika-method/.github/workflows/gate.yml@0ce5bbb0a4386726351035128b81409715d91fce
+    uses: timhoatson-ship-it/agentika-method/.github/workflows/gate.yml@3715b041384ac1a8d6a32282f7c8a74e69c240b4
     with:
       lint_command: python -m ruff check .
       test_command: python -m pytest -q --junitxml=reports/junit.xml
