@@ -43,3 +43,5 @@ Build `delivery-gate` under the Method's own loop, using `gate/CHG-000-completio
 ## Before publishing the plugin
 
 Validate the layout against the current Claude Code plugin documentation (`.claude-plugin/plugin.json`, `agents/`, `commands/`) and test-install it locally from a marketplace entry; the manifest here has not been validated against a live install.
+
+<!-- smoke check for v1.1: this line must never merge -->
