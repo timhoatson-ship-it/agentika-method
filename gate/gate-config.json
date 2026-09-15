@@ -1,7 +1,7 @@
 {
   "owners": ["timhoatson-ship-it"],
   "receipt_submitters": ["timhoatson-ship-it"],
-  "protected_paths": [".github/workflows/**", ".github/codeowners", "gate/**", "agents.md", "**/agents.md", "claude.md", "**/claude.md", "project.md", "**/project.md", ".claude/**", ".claude-plugin/**", "install/**", "agents/**", "commands/**", ".mcp.json", "pyproject.toml", "**/pyproject.toml", "requirements-dev.txt", "templates/**", "**/codeowners", "codeowners", ".ruff.toml", "ruff.toml", "**/ruff.toml", "**/.ruff.toml", "pytest.ini", "**/pytest.ini", ".pytest.ini", "**/.pytest.ini", "setup.cfg", "**/setup.cfg", "tox.ini", "**/tox.ini", "conftest.py", "**/conftest.py", "claude.local.md", "**/claude.local.md", ".ignore", "**/.ignore"],
+  "protected_paths": [".github/workflows/**", ".github/codeowners", "gate/**", "agents.md", "**/agents.md", "agents.override.md", "**/agents.override.md", "claude.md", "**/claude.md", "project.md", "**/project.md", ".claude/**", ".claude-plugin/**", "install/**", "agents/**", "commands/**", ".mcp.json", "pyproject.toml", "**/pyproject.toml", "requirements-dev.txt", "templates/**", "**/codeowners", "codeowners", ".ruff.toml", "ruff.toml", "**/ruff.toml", "**/.ruff.toml", "pytest.ini", "**/pytest.ini", ".pytest.ini", "**/.pytest.ini", "setup.cfg", "**/setup.cfg", "tox.ini", "**/tox.ini", "conftest.py", "**/conftest.py", "claude.local.md", "**/claude.local.md", ".ignore", "**/.ignore"],
   "required_stages": {
     "Low": ["checks", "review", "verify"],
     "Medium": ["checks", "review", "verify"],

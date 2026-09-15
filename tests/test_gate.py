@@ -235,6 +235,7 @@ def test_g9_protected_paths_need_owner(case, path):
 
 @pytest.mark.parametrize("path", ["doctrine/CLAUDE.md", "tests/CLAUDE.md", ".mcp.json", "pyproject.toml",
                          "requirements-dev.txt", "AGENTS.md ", "AGENTS.md.", "İnstall/AGENTS.md",
+                         "AGENTS.override.md", "tests/AGENTS.override.md",
                          "AGENTS.md\t",  # R3: trailing tab stripped like a trailing space or dot.
                          "templates/pr-report.md", "vendor/CODEOWNERS",  # R3: templates/**, **/codeowners.
                          ".ruff.toml", "conftest.py", "tests/conftest.py", "pytest.ini",
@@ -447,11 +448,19 @@ def test_contract_line_hidden_in_tilde_fenced_code_block_is_invisible():
 @pytest.mark.parametrize("body", [
     # Preserve the CRLF fence and unclosed-comment cases covered before cycle 3.
     "Intro\r\n```\r\nContract: CHG-000 v1 (#1)\r\n```\r\nMore text\r\n",
+    # Pin parse_contract_line's lone-CR normalisation.
+    "Intro\r```\rContract: CHG-000 v1 (#1)\r```\rMore text\r",
     "Intro\n<!--\nContract: CHG-000 v1 (#1)\nMore text",
 ])
-def test_h6c_crlf_fence_and_unclosed_comment_fail_closed(body):
+def test_h6c_crlf_and_lone_cr_fences_and_unclosed_comment_fail_closed(body):
     with pytest.raises(ValueError, match="contract reference missing or malformed"):
         parse_contract_line(body)
+
+
+def test_h6d_tag_mention_in_a_code_span_before_the_line_is_a_documented_over_rejection():
+    # GATE_DESIGN.md records this code-span tag mention as a fail-closed over-rejection.
+    with pytest.raises(ValueError, match="contract reference missing or malformed"):
+        parse_contract_line("Uses `<details>` for docs.\nContract: CHG-001 v1 (#4)")
 
 
 def test_contract_line_hidden_in_unterminated_comment_is_invisible():
@@ -540,7 +549,8 @@ def test_h3_workflow_permissions_have_no_checks_write():
     owners = (ROOT / ".github/CODEOWNERS").read_text().splitlines()
     assert any(line.startswith("#") and "**" in line for line in owners)  # I2: the middle-glob note.
     owner_rules = [line for line in owners if line.startswith("/")]
-    assert owner_rules == [f"/{path} @{OWNER}" for path in (".github/", "gate/", "AGENTS.md", "CLAUDE.md",
+    assert owner_rules == [f"/{path} @{OWNER}" for path in (".github/", "gate/", "AGENTS.md",
+                                                     "AGENTS.override.md", "CLAUDE.md",
                                                      "PROJECT.md", ".claude/", ".claude/agents/",
                                                      ".claude-plugin/", "install/", "agents/",
                                                      "commands/", ".github/CODEOWNERS", ".mcp.json",
@@ -1038,6 +1048,11 @@ def test_h11_docs_name_the_job_check():
     # H11: docs name the required check as delivery-gate / evaluate, not an API-published run.
     for path in ("gate/GATE_DESIGN.md", "PROJECT.md", "README.md"):
         assert "delivery-gate / evaluate" in (ROOT / path).read_text(), path
+    mirror = (ROOT / "gate/CHG-000-completion-gate-v0.md").read_text()
+    assert "delivery-gate / evaluate" in mirror and "no longer requested" in mirror
+    header, body = mirror.split("\n---\n", 1)
+    declared_digest = re.search(r"(?m)^> SHA-256[^\n]*: ([0-9a-f]{64})$", header)
+    assert declared_digest and digest(body.lstrip("\n")) == declared_digest[1]
     design = (ROOT / "gate/GATE_DESIGN.md").read_text()
     assert "Re-run all jobs" in design and "cancelled" in design.lower()
     assert "candidate-authored" in design  # T2: the design paragraph is pinned by this test.
