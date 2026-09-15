@@ -1,6 +1,11 @@
+# No "**" middle-glob for instruction files: a nested instruction file (e.g. tests/CLAUDE.md) is
+# still a protected path for the gate (see gate/gate-config.json), just not routed for review
+# below. Nested check-configuration files do use "**" (CODEOWNERS supports it): they are rare and
+# cheap to protect, unlike instruction files where a routing choice would be ambiguous.
 /.github/ @timhoatson-ship-it
 /gate/ @timhoatson-ship-it
 /AGENTS.md @timhoatson-ship-it
+/AGENTS.override.md @timhoatson-ship-it
 /CLAUDE.md @timhoatson-ship-it
 /PROJECT.md @timhoatson-ship-it
 /.claude/ @timhoatson-ship-it
@@ -10,3 +15,26 @@
 /agents/ @timhoatson-ship-it
 /commands/ @timhoatson-ship-it
 /.github/CODEOWNERS @timhoatson-ship-it
+/.mcp.json @timhoatson-ship-it
+/pyproject.toml @timhoatson-ship-it
+/requirements-dev.txt @timhoatson-ship-it
+/templates/ @timhoatson-ship-it
+/.ruff.toml @timhoatson-ship-it
+/ruff.toml @timhoatson-ship-it
+/pytest.ini @timhoatson-ship-it
+/setup.cfg @timhoatson-ship-it
+/tox.ini @timhoatson-ship-it
+/conftest.py @timhoatson-ship-it
+/CLAUDE.local.md @timhoatson-ship-it
+/.pytest.ini @timhoatson-ship-it
+/.ignore @timhoatson-ship-it
+**/ruff.toml @timhoatson-ship-it
+**/.ruff.toml @timhoatson-ship-it
+**/pyproject.toml @timhoatson-ship-it
+**/pytest.ini @timhoatson-ship-it
+**/.pytest.ini @timhoatson-ship-it
+**/tox.ini @timhoatson-ship-it
+**/setup.cfg @timhoatson-ship-it
+**/conftest.py @timhoatson-ship-it
+**/CLAUDE.local.md @timhoatson-ship-it
+**/.ignore @timhoatson-ship-it

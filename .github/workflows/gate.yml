@@ -73,7 +73,6 @@ jobs:
       contents: read
       pull-requests: read
       issues: read
-      checks: write
     steps:
       - name: Require a 40-hex workflow SHA (trust comes from the caller's pin, see GATE_DESIGN A4)
         env:
@@ -94,7 +93,7 @@ jobs:
           artifact-ids: ${{ needs.checks.outputs.artifact_id }}
           merge-multiple: true # Extract the selected ID directly into receipts/.
           path: receipts
-      - name: Evaluate and publish delivery-gate
+      - name: Evaluate the candidate (this job's own conclusion is the required check)
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python -I gate/evaluate.py --mode fail
