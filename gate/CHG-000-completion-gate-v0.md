@@ -5,6 +5,7 @@
 > SHA-256 of the issue body as the gate computes it (CRLF→LF, trailing newlines stripped): 7f874fab50198d2eff49931f8c5ba50219ea7c5ae23d270c9650996b46354fe5
 > If this file and the issue differ, the issue wins. Do not edit the issue body: that makes the contract stale.
 > Superseded on the check name by CHG-001 (issue #4).
+> Superseded on checks-receipt provenance by CHG-001: the checks receipt is candidate-authored, not observed (see GATE_DESIGN.md).
 
 ---
 

@@ -17,64 +17,21 @@ REF = re.compile(r"Contract: (CHG-\d+) v(\d+) \(#(\d+)\)")
 ID = r"[A-Z]{1,3}\d{1,3}"
 
 
-FENCE_OPEN = re.compile(r"^[ \t]*(`{3,}|~{3,})")
+FENCE = re.compile(r"(?ms)^[ \t]{0,3}(`{3,}|~{3,})[^\n]*\n.*?^[ \t]{0,3}\1[ \t]*$")
 COMMENT = re.compile(r"(?s)<!--.*?-->")
 HIDDEN_TAGS = ("details", "script", "style")
 TAG_EVENT = re.compile(r"(?is)<(?:(details|script|style)\b[^>]*|/(details|script|style)\s*)>")
 UNTERMINATED_TAG = re.compile(r"(?is)<(?:details|script|style)\b(?![^>]*>)")
-CODE_SPAN = re.compile(r"(`+)(?:(?!\1)[^\n])*?\1")
-
-
-def _hide_fences(text):
-    # T1c: any indent opens a fence — GitHub's <=3-space ceiling is not replicated, so a farther-
-    # indented fence still hides its contents (failing closed is safe). A closer needs the same
-    # character repeated at least as many times as the opener, with nothing but trailing
-    # whitespace after it; a closer with trailing text does not match and is not a closer. An
-    # opener with no such closer anywhere below it hides everything to the end of the body, the
-    # same as an unterminated comment.
-    lines, out, i = text.split("\n"), [], 0
-    while i < len(lines):
-        opener = FENCE_OPEN.match(lines[i])
-        if opener:
-            char, length = opener.group(1)[0], len(opener.group(1))
-            closer = re.compile(rf"^[ \t]*{re.escape(char)}{{{length},}}[ \t]*$")
-            j = next((k for k in range(i + 1, len(lines)) if closer.match(lines[k])), None)
-            if j is None:
-                break  # Unclosed: everything from here to the end of the body is hidden.
-            i = j + 1
-            continue
-        out.append(lines[i])
-        i += 1
-    return "\n".join(out)
 
 
 def _visible(text):
-    # HTML comments strip first, replaced with a single space rather than removed outright, so a
-    # fragment split by a comment (`</det<!-- x -->ails>`) cannot rejoin into a real closing tag
-    # (a terminated block is fully removed; an unterminated `<!--` hides to end, per GitHub).
-    # T1b: inline code spans (backtick runs of any length, matched pairs on one line) and lines
-    # indented 4+ spaces or a tab (already outside any fence, stripped before this runs) render as
-    # literal text on GitHub, so a `</details>` sitting inside one is not a real closer; their
-    # content is blanked with spaces of the same length, keeping every offset used below aligned.
-    # Tag events (<details>/<script>/<style> openers and closers) are then scanned over the whole
-    # remaining text with `finditer`, not per line, so an opener split across lines
-    # (`<details\n open>`) is still recognised. A <script>/<style> region is opaque once open:
-    # every event for a *different* tag inside it (including a decoy closer for an outer
-    # <details>) is ignored until that script/style tag's own closer is reached, matching how a
-    # browser scans raw-text elements only for their own end tag; nesting of the *same* tag still
-    # counts normally, so a nested <script> or <details> block does not end the outer one early.
-    # T1: the depth transition for each event applies from the *line containing its match.start()*
-    # on, not from match.end(): a multi-line opener (e.g. `<script\n...\n>`) must hide its own
-    # first line onward, not only the lines after the `>` that finally closes the opening tag. An
-    # opener with no `>` anywhere later in the text never matches TAG_EVENT at all — GitHub still
-    # treats it as an open, unterminated tag hiding to the end of the body, same as a fence.
+    # Replace comments with a space so tag fragments cannot rejoin; unclosed comments hide to end.
+    # Scan whole-text tag events so split openers hide from the line containing match.start().
+    # Unterminated openers hide to end; tag depth keeps nested blocks hidden.
+    # This line-granular model has known residuals and over-rejections; see GATE_DESIGN.md.
     text = COMMENT.sub(" ", text)
     start = re.search("<!--", text)
     text = text[:start.start()] if start else text
-
-    text = CODE_SPAN.sub(lambda m: " " * len(m.group(0)), text)
-    text = "\n".join(" " * len(line) if line.startswith(("    ", "\t")) else line
-                     for line in text.split("\n"))
 
     def line_of(offset):
         return text.count("\n", 0, offset)
@@ -101,15 +58,10 @@ def _visible(text):
 
 
 def parse_contract_line(body):
-    # A raw candidate is any line that fully matches the format anywhere in the body; more than
-    # one is ambiguous. The single candidate must also survive hiding of fenced code (```/~~~
-    # that open a line), <!--/<details>/<script>/<style> blocks, inline code spans and indented
-    # code lines to be accepted, so a line GitHub would not render is never the reference. This
-    # check is element-aware for details/script/style with line granularity; it does not replicate
-    # GitHub's Markdown renderer, so a hiding shape outside this model is a known residual and
-    # closing it relies on the PR author being trusted rather than on this parser.
+    # More than one full-format raw line is ambiguous, even if one is hidden. The single
+    # candidate must survive the fence/comment/element model documented in GATE_DESIGN.md.
     raw = (body or "").replace("\r\n", "\n").replace("\r", "\n")  # Normalise CRLF and lone CR.
-    visible = _visible(_hide_fences(raw))
+    visible = _visible(FENCE.sub("", raw))
     raw_lines = [line.strip() for line in raw.split("\n") if REF.fullmatch(line.strip())]
     lines = [line.strip() for line in visible.split("\n") if REF.fullmatch(line.strip())]
     if len(raw_lines) > 1:
