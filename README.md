@@ -4,9 +4,11 @@ Thin, evidence-led agentic delivery. Let agents choose how to build; require ind
 
 Successor to the Agentika Policy Harness (APH v0.5, frozen 4 September 2026) and APH Lite. It keeps their intent — approved intent, clear authority, honest evidence, current verification — and moves each discipline to the cheapest mechanism that carries it: a line of instruction, a fence, or a receipt. What cannot take one of those forms is an essay in `doctrine/`, not a component.
 
-## Status — 8 September 2026
+## Status — 6 December 2026
 
-Repository seed. Documents, two subagents, two commands and a plugin manifest. The gate (`gate/`) is specified and contracted, not built: until `CHG-000` lands, the loop is instructed and reported, not enforced. Nothing here has been installed in a product repository or validated as a published plugin.
+The completion gate is built and merged. CHG-000 landed the v0 gate: a reusable GitHub workflow, an evaluator, a runner-produced checks receipt, and acceptance G1–G13. CHG-001 followed through: the required check is `delivery-gate / evaluate` (that job's own conclusion, with no Checks API write), protected-path completeness, and contract-line hardening. This repository calls the reusable workflow from `.github/workflows/delivery-gate.yml`, pinned by commit.
+
+The plugin has not been validated as a published marketplace install, and the Method has not yet been installed in a separate product repository. Next is that first install, one real change end to end, and calibration per `CALIBRATION.md`.
 
 ## How it is distributed
 
@@ -22,16 +24,16 @@ Repository seed. Documents, two subagents, two commands and a plugin manifest. T
 | `agents/` | `reviewer.md`, `verifier.md` subagents | Only into the subagent, when invoked |
 | `commands/` | `install`, `check` slash commands | Only when run |
 | `templates/` | Change contract, owner report | Per change |
-| `gate/` | `GATE_DESIGN.md`, `RUNNER_SPEC.md`, `ROLE_BRIEFS.md`, `CHG-000` contract | No |
+| `gate/` | Evaluator, reusable workflow design, `CHG-000` and `CHG-001` contracts | No |
 | `ledger/` | Component ledger — what earns its place, reviewed each milestone | No |
 | `doctrine/` | One page per discipline: prevents, home, what survived, how measured | No |
 | `SYNTHESIS.md` | The GPT-6 conversation, synthesised | No |
 | `APH-EXTRACTION.md` | APH v0.5 and APH Lite in numbers; what moves where | No |
 | `CALIBRATION.md`, `SOURCES.md` | How to test the workflow; research behind it | No |
 
-## Job 1 — the gate
+## The gate
 
-Build `delivery-gate` under the Method's own loop, using `gate/CHG-000-completion-gate-v0.md` as the contract and `gate/GATE_DESIGN.md` as the design. Acceptance is G1–G13, executed not read. Target under about 1,500 lines including tests. Do not trust a green report from any product repository before this exists.
+`delivery-gate` is a reusable GitHub workflow (`.github/workflows/gate.yml`) plus a small evaluator (`gate/evaluate.py`). Repositories call it, pinned by commit; the candidate branch cannot change it because it does not live there. The required check is `delivery-gate / evaluate`. See `gate/GATE_DESIGN.md`, `gate/CHG-000-completion-gate-v0.md` and `gate/CHG-001-gate-followups.md`.
 
 ## Then
 
@@ -43,3 +45,7 @@ Build `delivery-gate` under the Method's own loop, using `gate/CHG-000-completio
 ## Before publishing the plugin
 
 Validate the layout against the current Claude Code plugin documentation (`.claude-plugin/plugin.json`, `agents/`, `commands/`) and test-install it locally from a marketplace entry; the manifest here has not been validated against a live install.
+
+## Licence
+
+MIT. See `LICENSE`.
